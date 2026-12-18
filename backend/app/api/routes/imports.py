@@ -82,7 +82,7 @@ def _sanitize_lp_contract_number_mapping(proposals: list[MappingProposal]) -> li
 
 
 def _normalize_sheet_names(sheet_name: str, sheet_names: list[str] | None) -> list[str]:
-    cleaned = [s.strip() for s in (sheet_names or []) if s and s.strip()]
+    cleaned = [s for s in (sheet_names or []) if s and s.strip()]
     if cleaned:
         out: list[str] = []
         seen: set[str] = set()
@@ -91,7 +91,7 @@ def _normalize_sheet_names(sheet_name: str, sheet_names: list[str] | None) -> li
                 out.append(s)
                 seen.add(s)
         return out
-    fallback = sheet_name.strip()
+    fallback = sheet_name
     return [fallback] if fallback else []
 
 
