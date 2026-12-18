@@ -37,12 +37,15 @@ export function BillboardMap({ billboards, selectedId, onSelect }: BillboardMapP
         attributionControl: false,
       }).setView([53.4, 23.0], 8);
 
-      L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
-        subdomains: "abcd",
+        subdomains: "abc",
       }).addTo(map);
 
-      L.control.attribution({ prefix: false }).addAttribution("© OSM, CARTO").addTo(map);
+      L.control
+        .attribution({ prefix: false })
+        .addAttribution("© OpenStreetMap contributors")
+        .addTo(map);
       mapRef.current = map;
     };
 
