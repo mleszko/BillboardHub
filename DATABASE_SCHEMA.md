@@ -8,6 +8,9 @@ Design priorities: **Auth Mode stability**, auditability of imports, and strict 
 - Supabase Auth remains the source of truth for authentication (`auth.users`).
 - Application data lives in `public` schema and references `auth.users.id`.
 - Every business row is scoped by `owner_user_id` (single-tenant-per-user baseline, extensible later).
+- Organizations (expand phase): every table with `owner_user_id` also has a nullable `organization_id`
+  (FK `fk_<table>_organization_id` → `organizations.id`, index `ix_<table>_organization_id`).
+  It is filled by `scripts/backfill_organizations.py`; queries still filter by `owner_user_id` until a later change switches them.
 - AI import flow is fully traceable: upload -> guessed mapping -> user-confirmed mapping -> imported rows.
 - Demo features are isolated in dedicated tables and can be disabled by mode.
 
@@ -316,6 +319,67 @@ Indexes:
 
 ---
 
+## 3.10 `organizations`, `organization_members`, `organization_invites`
+
+Company accounts with roles (`admin` / `member` / `viewer`, stored as `VARCHAR(20)` + CHECK, not a native enum).
+
+```sql
+CREATE TABLE organizations (
+  id VARCHAR(36) PRIMARY KEY,
+  name VARCHAR(200) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE organization_members (
+  id VARCHAR(36) PRIMARY KEY,
+  organization_id VARCHAR(36) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  user_id VARCHAR(64) NOT NULL,           -- profiles.user_id / auth.users.id
+  role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+  created_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uq_organization_members_user_id UNIQUE (user_id)  -- v1: one organization per user
+);
+
+CREATE TABLE organization_invites (
+  id VARCHAR(36) PRIMARY KEY,
+  organization_id VARCHAR(36) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  email VARCHAR(320) NOT NULL,
+  role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+  token_hash VARCHAR(64) NOT NULL UNIQUE,  -- SHA-256 hex; the plain token is never stored
+  expires_at TIMESTAMPTZ NOT NULL,
+  accepted_at TIMESTAMPTZ,
+  created_by_user_id VARCHAR(64) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+```
+
+Indexes: `ix_organization_members_organization_id`, `ix_organization_invites_organization_id`, `ix_organization_invites_email`.
+
+API: `GET /org/me` returns `{user_id, role, organization: {id, name, created_at}}`, or 404 without a membership.
+Backend dependencies: `app.core.membership.get_current_membership` (403 without membership) and `require_role(*roles)`.
+
+---
+
+## 3.11 Migrations (Alembic)
+
+`backend/alembic.ini` + `backend/migrations/` (async, URL from `DATABASE_URL`; override with `alembic -x dburl=...`).
+
+- `0001` baseline = schema on `main` before organizations. Only fresh databases run it; existing ones are stamped.
+- `0002` expand = the organization tables + nullable `organization_id` columns. It is idempotent.
+
+App startup (`init_db`: `create_all` + ad-hoc ALTERs) **still runs** and creates the same `0002` objects with the same names,
+so a deploy works without running Alembic. Existing database (Supabase), once:
+
+```bash
+cd backend
+alembic stamp 0001        # "this DB already has the baseline"
+alembic upgrade head      # 0002: creates what is missing, no-op if startup already did it
+alembic check             # expect "No new upgrade operations detected"
+```
+
+New schema changes should go through new Alembic revisions. The ALTER list in `database.py` stays only for older deployments.
+
+---
+
 ## 4) Target Fields for AI Mapping (Canonical Import Schema)
 
 The LLM Guesser should map source columns into this canonical field set:
@@ -366,6 +430,6 @@ Planned Row-Level Security strategy:
 
 ## 7) Open Decisions for Next Step
 
-- Whether to support team accounts (organization/workspace) in v1 or post-v1.
+- Team accounts: foundation added (section 3.10). Still open: switching queries to `organization_id`, invite flow/UI, RLS per organization.
 - Whether geospatial indexing (PostGIS) is needed now or in demo phase.
 - Whether contract financials should split into separate normalized value tables.

@@ -72,6 +72,45 @@ def _ensure_contract_columns(sync_conn) -> None:
         sync_conn.execute(text(f'ALTER TABLE contracts ALTER COLUMN "{col_name}" TYPE {ddl_postgres}'))
 
 
+# Tenant tables that got a nullable organization_id (Alembic 0002). Keep in sync with
+# backend/migrations/versions/0002_organizations_expand.py.
+ORGANIZATION_SCOPED_TABLES: tuple[str, ...] = (
+    "contracts",
+    "contract_custom_columns",
+    "contract_custom_values",
+    "import_sessions",
+    "import_column_mappings",
+    "import_rows",
+    "hubert_conversations",
+    "hubert_messages",
+)
+
+
+def _ensure_organization_columns(sync_conn) -> None:
+    """Add nullable organization_id (+ named FK and index) to tables created before organizations.
+
+    Mirrors Alembic revision 0002 (same names), so either path may run first on an existing DB.
+    Runs after create_all, which already created the `organizations` table.
+    """
+    insp = inspect(sync_conn)
+    for table_name in ORGANIZATION_SCOPED_TABLES:
+        if not insp.has_table(table_name):
+            continue
+        columns = {c["name"] for c in insp.get_columns(table_name)}
+        if "organization_id" not in columns:
+            sync_conn.execute(
+                text(
+                    f"ALTER TABLE {table_name} ADD COLUMN organization_id VARCHAR(36) "
+                    f"CONSTRAINT fk_{table_name}_organization_id REFERENCES organizations (id)"
+                )
+            )
+        index_name = f"ix_{table_name}_organization_id"
+        if index_name not in {i["name"] for i in insp.get_indexes(table_name)}:
+            sync_conn.execute(
+                text(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table_name} (organization_id)")
+            )
+
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
         yield session
@@ -81,3 +120,4 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_contract_columns)
+        await conn.run_sync(_ensure_organization_columns)

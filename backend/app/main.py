@@ -6,6 +6,7 @@ from app.api.routes.custom_columns import router as custom_columns_router
 from app.api.routes.health import router as health_router
 from app.api.routes.hubert import router as hubert_router
 from app.api.routes.imports import router as imports_router
+from app.api.routes.org import router as org_router
 from app.api.routes.contracts import router as contracts_router
 from app.core.config import get_settings
 from app.core.database import init_db
@@ -29,6 +30,7 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(auth_profile_router)
+app.include_router(org_router)
 app.include_router(imports_router)
 # Some proxies / clients use an /api prefix; mirror import routes there too.
 app.include_router(imports_router, prefix="/api", include_in_schema=False)

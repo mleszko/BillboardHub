@@ -15,12 +15,20 @@ from app.models.models import (
     ImportRowStatus,
     ImportSession,
     ImportStatus,
+    Organization,
+    OrganizationInvite,
+    OrganizationMember,
+    OrgRole,
     Profile,
 )
 
 __all__ = [
     "Base",
     "Profile",
+    "Organization",
+    "OrganizationMember",
+    "OrganizationInvite",
+    "OrgRole",
     "Contract",
     "ContractCustomColumn",
     "ContractCustomValue",
