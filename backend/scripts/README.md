@@ -1,0 +1,109 @@
+# Export i backup (CLI)
+
+Oba skrypty są samodzielne: tylko czytają bazę (`DATABASE_URL`) i Supabase Storage.
+Nie zmieniają schematu ani danych. Uruchamiaj je z katalogu `backend/`.
+
+## 0. Skąd eksport bierze plik klienta
+
+Przy każdym uploadzie pliku do importu (`/imports/guess-mapping` i `/imports/guess-mapping-batch`)
+backend zapisuje jego oryginał w **prywatnym** buckecie Storage (`IMPORT_ARCHIVE_BUCKET`, domyślnie `client-imports`)
+pod `<owner_user_id>/<sha256[:16]>_<nazwa>`. Wskaźnik trafia do `import_sessions.storage_path`
+(JSON, klucz `archived_file`), więc schemat bazy się nie zmienia.
+
+Co trzeba mieć:
+
+1. Prywatny bucket `client-imports` (Supabase → Storage → New bucket → wyłącz „Public bucket”). Backend go nie tworzy.
+2. `SUPABASE_URL` i prawdziwy `SUPABASE_SERVICE_ROLE_KEY` (nie klucz `sb_publishable_…`) w backendzie na Railway.
+
+Zapis jest „best effort”: jeśli się nie uda, import przebiega normalnie, a w logach pojawia się warning
+`import_archive_failed`. Importy zrobione przed tą zmianą nie mają oryginału. Dla nich użyj `--base-file`.
+
+## 1. Miesięczny eksport XLSX dla klienta
+
+Mapowanie `nazwa klienta -> lista owner_user_id` ustaw w zmiennej środowiskowej `BILLBOARDHUB_CLIENTS`
+(JSON) albo w pliku `scripts/clients.json`, który nie jest commitowany. Wzór znajdziesz w
+`scripts/clients.example.json`.
+
+```bash
+python -m scripts.export_client_xlsx --client "Rutkowski Development"
+# plik klienta z dysku zamiast archiwum:
+python -m scripts.export_client_xlsx --client "Rutkowski Development" --base-file ../Outdoor_2026.xlsx
+# bez mapowania:
+python -m scripts.export_client_xlsx --owner-id <uuid> --name "Rutkowski Development"
+```
+
+Wynik: `exports/<Klient>_<YYYY-MM>.xlsx`. To **oryginalny plik klienta** (ostatni zakończony import,
+wszystkie jego arkusze, formuły, formatowanie i komentarze) z czterema dopisanymi arkuszami z niebieską zakładką:
+
+| Arkusz | Zawartość |
+| --- | --- |
+| `BH info` | data eksportu, plik bazowy (SHA-256), liczby umów, uwagi o ograniczeniach |
+| `BH dodane w aplikacji` | umowy bez `source_file_name`, czyli utworzone w aplikacji |
+| `BH zmienione po imporcie` | umowy z pliku, których `updated_at` jest późniejsze niż koniec importu + 2 min (zmiana zdjęcia też się liczy) |
+| `BH ID i zdjęcia` | wszystkie umowy: `contract_id`, miasto, lokalizacja, `zmiana`, źródło, `photo_path`, `photo_url` |
+
+Arkusze „BH dodane…” i „BH zmienione…” mają kolumny jak w pliku wsadowym (`l.p.` … `koszt za cały okres trwania umowy`),
+a dalej `inwestycja`, `koordynaty GPS`, `contract_id`, `owner_user_id`, `photo_path`, `photo_url`,
+`created_at` i `updated_at` (czas Europe/Warsaw). Pole `uwagi` zawiera notatki z bazy,
+łącznie z treścią `uwagi dot. płatności`, którą import scala.
+
+Bez oryginału (brak archiwum i brak `--base-file`) powstaje plik awaryjny: jeden arkusz `Umowy` z danymi z bazy
+i ostrzeżenie na stderr (kod wyjścia `0`). Gdy wskaźnik na oryginał jest, ale nie da się go pobrać lub otworzyć,
+plik awaryjny też powstaje, a skrypt kończy się kodem `2`.
+Dla klienta z kilkoma `owner_user_id` bazą jest najnowszy zakończony import spośród wszystkich.
+
+Ograniczenia:
+
+- Formuły w oryginalnych arkuszach nie mają zapamiętanych wyników (tak zapisuje openpyxl). Excel przelicza je po otwarciu pliku,
+  ale podgląd w poczcie lub na telefonie może pokazać puste komórki.
+- Komentarze wątkowe zostają zwykłymi komentarzami. Wykresy, obrazy i slicery mogą nie przenieść się 1:1.
+  Skrypt wypisuje to w `BH info` (wiersz „Uwaga”) i na stderr. Oryginał jest w ZIP-ie z backupu.
+- Umowy usunięte w aplikacji po imporcie nie są oznaczone, bo import nie zapisuje powiązania wiersz → umowa.
+- Kolumny niestandardowe dodane w aplikacji i miesięczne kolumny płatności nie są przechowywane w tabeli umów, więc nie trafiają do arkuszy BH.
+
+## 2. Kwartalny pełny backup ZIP
+
+```bash
+python -m scripts.backup_full_zip            # --skip-storage, --pg-dump (jeśli pg_dump w PATH)
+```
+
+Wynik: `backups/billboardhub_backup_<data>.zip`. Archiwum zawiera:
+
+- `db/<tabela>.json` i `db/<tabela>.csv` ze wszystkimi tabelami aplikacji, z oryginalnymi ID i kluczami obcymi.
+- `storage/contract-photos/<photo_path>` ze zdjęciami umów.
+- `storage/client-imports/<ścieżka>` z oryginalnymi plikami klienta ze wszystkich importów.
+- `manifest.json` z liczbą wierszy oraz wynikiem pobierania zdjęć (`storage`) i plików importu (`import_files`).
+
+Kod wyjścia `2` oznacza, że ZIP powstał, ale części plików ze Storage nie udało się pobrać. Szczegóły są w manifeście.
+
+Pobieranie plików wymaga `SUPABASE_URL` i `SUPABASE_SERVICE_ROLE_KEY`.
+
+Backup nie obejmuje schematu `auth` Supabase (kont użytkowników). Supabase obsługuje go własnymi backupami.
+
+## Szybka weryfikacja
+
+```bash
+python -c "import openpyxl,sys; wb=openpyxl.load_workbook(sys.argv[1]); [print(ws.title, ws.max_row, 'wierszy') for ws in wb]" exports/*.xlsx
+python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print('CRC:', z.testzip() or 'OK', len(z.namelist()), 'plików'); print(z.read('manifest.json').decode())" backups/*.zip
+```
+
+W eksporcie powinny być wszystkie arkusze klienta (łącznie z `Przeklejki ` ze spacją na końcu) i cztery arkusze `BH …`.
+Liczby w `BH info` (umowy w bazie, dodane, zmienione) powinny zgadzać się z liczbą wierszy w arkuszach BH.
+
+## Automatyzacja (1. dzień miesiąca)
+
+Włącz ją dopiero po pierwszym prawdziwym imporcie klienta. Wcześniej eksport nie ma oryginału i zrobi plik awaryjny.
+
+Railway Cron to najprostsza opcja, bo zmienne bazy i Supabase są już w projekcie:
+
+1. W projekcie Railway dodaj nowy serwis z tego samego repo, z root directory `backend`.
+2. Ustaw Cron Schedule na `0 6 1 * *` (06:00 UTC, 1. dnia miesiąca).
+3. Ustaw Start Command na `python -m scripts.export_client_xlsx --client "Rutkowski Development"`.
+4. Skopiuj zmienne `DATABASE_URL`, `SUPABASE_URL` i `SUPABASE_SERVICE_ROLE_KEY` jako referencje z serwisu backendu.
+   Dodaj też `BILLBOARDHUB_CLIENTS`.
+5. Backup kwartalny ustaw w osobnym serwisie z harmonogramem `0 7 1 1,4,7,10 *`.
+   Start Command: `python -m scripts.backup_full_zip`.
+
+Kontener crona ma efemeryczny dysk. Wynik trzeba od razu wysłać, np. mailem albo do bucketu.
+Możesz też uruchomić workflow GitHub Actions z `schedule: cron` i zapisać pliki przez `actions/upload-artifact`.
+Pamiętaj, że to dane klienta i powinny trafić do prywatnego, ograniczonego miejsca.

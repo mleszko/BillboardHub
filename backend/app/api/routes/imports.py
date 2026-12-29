@@ -35,6 +35,7 @@ from app.services.import_excel import (
 )
 from app.services.import_guesser import heuristic_mapping_proposals
 from app.services.import_adapters import try_known_adapter
+from app.services.import_archive import ARCHIVED_FILE_KEY, archive_uploaded_file
 from app.services.import_processor import apply_source_of_truth_contract_sync, confirm_mapping_and_import
 from app.services.import_templates import IMPORT_TEMPLATE_PRESETS
 from app.services.llm_gateway import chat_json_with_fallback
@@ -222,6 +223,13 @@ def _guess_mapping_with_gpt(source_columns: list[str], sample_rows: list[dict[st
         return _sanitize_lp_contract_number_mapping(fallback), "heuristic-fallback", f"LLM mapping failed, fallback used: {exc}"
 
 
+async def _archive_upload(user_id: str, file: UploadFile) -> dict[str, Any] | None:
+    """Keep the client's original file (best effort) so exports can start from it."""
+    file_bytes = await file.read()
+    await file.seek(0)
+    return await archive_uploaded_file(user_id, file.filename or "uploaded-file", file_bytes)
+
+
 async def generate_mapping_proposal(
     db: AsyncSession,
     user_id: str,
@@ -233,6 +241,7 @@ async def generate_mapping_proposal(
     skip_rows_before_header: int = 0,
     unpivot_month_columns: bool = False,
     monthly_aggregate: str = "mean",
+    archived_file: dict[str, Any] | None = None,
 ) -> ImportMappingProposalResponse:
     file_bytes = await file.read()
     if not file_bytes:
@@ -327,6 +336,15 @@ async def generate_mapping_proposal(
             "monthly_aggregate": monthly_aggregate,
         }
 
+    storage_payload: dict[str, Any] = {
+        "source_columns": source_columns,
+        "sample_rows": sample_rows,
+        "all_rows": all_rows,
+        "parse_options": parse_options,
+    }
+    if archived_file:
+        storage_payload[ARCHIVED_FILE_KEY] = archived_file
+
     import_session = ImportSession(
         owner_user_id=user_id,
         original_file_name=file_name,
@@ -335,15 +353,7 @@ async def generate_mapping_proposal(
         total_rows=int(len(all_rows)),
         llm_model=guessed_by_model,
         llm_prompt_version=PROMPT_VERSION,
-        storage_path=json.dumps(
-            {
-                "source_columns": source_columns,
-                "sample_rows": sample_rows,
-                "all_rows": all_rows,
-                "parse_options": parse_options,
-            },
-            ensure_ascii=False,
-        ),
+        storage_path=json.dumps(storage_payload, ensure_ascii=False),
     )
     db.add(import_session)
     await db.flush()
@@ -468,6 +478,7 @@ async def guess_mapping(
             skip_rows_before_header=skip_rows_before_header,
             unpivot_month_columns=_form_bool(unpivot_month_columns),
             monthly_aggregate=monthly_aggregate,
+            archived_file=await _archive_upload(user.user_id, file),
         )
     except ValueError as exc:
         raise HTTPException(
@@ -497,6 +508,7 @@ async def guess_mapping_batch(
 
         all_items: list[SheetMappingProposalItem] = []
         total_rows = 0
+        archived_file = await _archive_upload(user.user_id, file)
         for single_sheet in normalized:
             proposal = await generate_mapping_proposal(
                 db=db,
@@ -512,6 +524,7 @@ async def guess_mapping_batch(
                 skip_rows_before_header=skip_rows_before_header,
                 unpivot_month_columns=_form_bool(unpivot_month_columns),
                 monthly_aggregate=monthly_aggregate,
+                archived_file=archived_file,
             )
             total_rows += proposal.total_rows
             all_items.append(SheetMappingProposalItem(sheet_name=single_sheet or "0", proposal=proposal))

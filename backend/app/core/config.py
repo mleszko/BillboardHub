@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     # Import: when false, column mapping uses only local heuristics (no LLM / no row samples sent externally).
     import_use_llm: bool = Field(default=True, validation_alias="IMPORT_USE_LLM")
     import_llm_row_repair: bool = Field(default=False, validation_alias="IMPORT_LLM_ROW_REPAIR")
+    # Private Supabase Storage bucket keeping the original uploaded import files (must be created manually).
+    import_archive_bucket: str = Field(default="client-imports", validation_alias="IMPORT_ARCHIVE_BUCKET")
     maps_link_resolve_timeout_seconds: float = Field(
         default=5.0, validation_alias="MAPS_LINK_RESOLVE_TIMEOUT_SECONDS"
     )
