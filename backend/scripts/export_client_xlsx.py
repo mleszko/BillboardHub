@@ -37,7 +37,8 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import select
+from sqlalchemy import Column, Table, inspect, select
+from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
@@ -364,20 +365,28 @@ def load_base_file(base_file: str | None, last_import: ImportInfo | None) -> tup
         return None, name, f"cannot download archived original {pointer['bucket']}/{pointer['path']}: {exc}"
 
 
+def _existing_columns(sync_conn: Connection, table: Table) -> list[Column]:
+    """Model columns that exist in the DB, so the export works before/after schema migrations."""
+    present = {col["name"] for col in inspect(sync_conn).get_columns(table.name)}
+    return [col for col in table.c if col.name in present]
+
+
 async def fetch_data(database_url: str, owner_ids: list[str]) -> tuple[list[Contract], ImportInfo | None]:
     engine = create_async_engine(database_url, future=True)
     sessions = ImportSession.__table__
     try:
         async with engine.connect() as conn:
+            contract_cols = await conn.run_sync(_existing_columns, Contract.__table__)
+            session_cols = await conn.run_sync(_existing_columns, sessions)
             result = await conn.execute(
-                select(Contract.__table__)
+                select(*contract_cols)
                 .where(Contract.owner_user_id.in_(owner_ids))
                 .order_by(Contract.city, Contract.location_address, Contract.id)
             )
             contracts = [Contract(**dict(row._mapping)) for row in result]
             last = (
                 await conn.execute(
-                    select(sessions)
+                    select(*session_cols)
                     .where(
                         sessions.c.owner_user_id.in_(owner_ids),
                         sessions.c.status == ImportStatus.completed,

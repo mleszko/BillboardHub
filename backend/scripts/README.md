@@ -70,14 +70,20 @@ python -m scripts.backup_full_zip            # --skip-storage, --pg-dump (jeśli
 
 Wynik: `backups/billboardhub_backup_<data>.zip`. Archiwum zawiera:
 
-- `db/<tabela>.json` i `db/<tabela>.csv` ze wszystkimi tabelami aplikacji, z oryginalnymi ID i kluczami obcymi.
-- `storage/contract-photos/<photo_path>` ze zdjęciami umów.
+- `db/<tabela>.json` i `db/<tabela>.csv` ze wszystkimi tabelami domyślnego schematu (`public`), z oryginalnymi ID i kluczami obcymi.
+  Kolumny są czytane z bazy, a nie z modeli, więc backup działa także wtedy, gdy baza jest przed migracją lub po niej.
+- `storage/<CONTRACT_PHOTO_BUCKET>/<photo_path>` ze zdjęciami umów (na produkcji bucket `Photos`).
 - `storage/client-imports/<ścieżka>` z oryginalnymi plikami klienta ze wszystkich importów.
 - `manifest.json` z liczbą wierszy oraz wynikiem pobierania zdjęć (`storage`) i plików importu (`import_files`).
 
 Kod wyjścia `2` oznacza, że ZIP powstał, ale części plików ze Storage nie udało się pobrać. Szczegóły są w manifeście.
 
-Pobieranie plików wymaga `SUPABASE_URL` i `SUPABASE_SERVICE_ROLE_KEY`.
+Pobieranie plików wymaga `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` i `CONTRACT_PHOTO_BUCKET` (domyślnie `contract-photos`).
+Lokalnie najprościej użyć zmiennych z Railway, bez kopiowania sekretów (mają pierwszeństwo przed `backend/.env`):
+
+```bash
+railway run --service "assignments-solution PROD" --environment production -- .venv/bin/python -m scripts.backup_full_zip
+```
 
 Backup nie obejmuje schematu `auth` Supabase (kont użytkowników). Supabase obsługuje go własnymi backupami.
 
@@ -122,7 +128,7 @@ Railway Cron to najprostsza opcja, bo zmienne bazy i Supabase są już w projekc
 1. W projekcie Railway dodaj nowy serwis z tego samego repo, z root directory `backend`.
 2. Ustaw Cron Schedule na `0 6 1 * *` (06:00 UTC, 1. dnia miesiąca).
 3. Ustaw Start Command na `python -m scripts.export_client_xlsx --client "Rutkowski Development"`.
-4. Skopiuj zmienne `DATABASE_URL`, `SUPABASE_URL` i `SUPABASE_SERVICE_ROLE_KEY` jako referencje z serwisu backendu.
+4. Skopiuj zmienne `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` i `CONTRACT_PHOTO_BUCKET` jako referencje z serwisu backendu.
    Dodaj też `BILLBOARDHUB_CLIENTS`.
 5. Backup kwartalny ustaw w osobnym serwisie z harmonogramem `0 7 1 1,4,7,10 *`.
    Start Command: `python -m scripts.backup_full_zip`.

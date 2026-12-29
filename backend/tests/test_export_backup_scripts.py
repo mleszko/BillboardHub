@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import sqlite3
 import sys
 import types
 import zipfile
@@ -253,6 +254,46 @@ def test_export_falls_back_and_fails_loudly_when_archived_original_is_missing(tm
     wb = openpyxl.load_workbook(tmp_path / "Firma_A_2026-12.xlsx")
     assert wb.sheetnames == ["Umowy"]
     assert len(_column(wb["Umowy"], "contract_id")) == 4
+
+
+def test_scripts_work_on_db_older_than_models(tmp_path, monkeypatch):
+    """Production may lag behind app.models (e.g. before the organizations migration)."""
+    db_path = tmp_path / "old.sqlite"
+    raw = sqlite3.connect(db_path)
+    raw.executescript(
+        """
+        CREATE TABLE contracts (
+            id VARCHAR(36) PRIMARY KEY, owner_user_id VARCHAR(64), city VARCHAR(120),
+            location_address VARCHAR(255), source_file_name VARCHAR(255), photo_path VARCHAR(512),
+            created_at DATETIME, updated_at DATETIME, legacy_note TEXT
+        );
+        CREATE TABLE import_sessions (
+            id VARCHAR(36) PRIMARY KEY, owner_user_id VARCHAR(64), original_file_name VARCHAR(255),
+            status VARCHAR(20), completed_at DATETIME, storage_path TEXT
+        );
+        INSERT INTO contracts VALUES
+            ('c1', 'owner-a', 'Suwałki', 'Ul. 1', NULL, NULL,
+             '2026-01-01 00:00:00', '2026-01-02 00:00:00', 'kept');
+        """
+    )
+    raw.close()
+    url = f"sqlite+aiosqlite:///{db_path}"
+    monkeypatch.setenv("BILLBOARDHUB_CLIENTS", json.dumps({"Firma A": ["owner-a"]}))
+    monkeypatch.setattr(export_client_xlsx, "get_settings", lambda: types.SimpleNamespace(database_url=url))
+    settings = types.SimpleNamespace(database_url=url, contract_photo_bucket="contract-photos")
+    monkeypatch.setattr(backup_full_zip, "get_settings", lambda: settings)
+
+    assert export_client_xlsx.main(["--client", "Firma A", "--out-dir", str(tmp_path), "--month", "2026-12"]) == 0
+    wb = openpyxl.load_workbook(tmp_path / "Firma_A_2026-12.xlsx")
+    assert _column(wb["Umowy"], "contract_id") == ["c1"]
+
+    assert backup_full_zip.main(["--out-dir", str(tmp_path / "out")]) == 0
+    [zip_path] = (tmp_path / "out").glob("billboardhub_backup_*.zip")
+    with zipfile.ZipFile(zip_path) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        contracts = json.loads(zf.read("db/contracts.json"))
+    assert manifest["tables"] == {"contracts": 1, "import_sessions": 0}
+    assert contracts[0]["legacy_note"] == "kept"
 
 
 def test_backup_zip_includes_archived_import_files(tmp_path, monkeypatch):

@@ -5,7 +5,9 @@ Usage (from backend/):
 
 Zip layout:
     manifest.json             row counts, download results, created_at, source
-    db/<table>.json|.csv      all rows of every table defined in app.models (IDs/FKs untouched)
+    db/<table>.json|.csv      all rows of every table in the database's default schema, columns as
+                              they exist in the DB (reflected, not taken from app.models), so it
+                              also works before/after migrations; IDs/FKs untouched
     db/pg_dump.sql            optional, only with --pg-dump and pg_dump on PATH (Postgres only)
     storage/<bucket>/<path>   every photo referenced by contracts.photo_path and every original
                               client workbook referenced by import_sessions (archived_file pointer)
@@ -23,6 +25,7 @@ import json
 import shutil
 import subprocess
 import sys
+import uuid
 import zipfile
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -30,22 +33,18 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import inspect, select
-from sqlalchemy.engine import make_url
+from sqlalchemy import MetaData, Table, inspect, select
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.models import Base
 from app.services.import_archive import archived_file_from_session
-
-# Import registers all tables on Base.metadata.
-import app.models.models  # noqa: F401
 
 
 def _json_default(value: Any) -> Any:
     if isinstance(value, (datetime, date)):
         return value.isoformat()
-    if isinstance(value, Decimal):
+    if isinstance(value, (Decimal, uuid.UUID)):
         return str(value)
     if isinstance(value, Enum):
         return value.value
@@ -57,9 +56,18 @@ def _csv_cell(value: Any) -> Any:
         return ""
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, default=_json_default)
-    if isinstance(value, (datetime, date, Decimal, Enum)):
+    if isinstance(value, (datetime, date, Decimal, Enum, uuid.UUID)):
         return _json_default(value)
     return value
+
+
+def _reflect_tables(sync_conn: Connection) -> list[Table]:
+    # resolve_fks=False: FKs may point outside the default schema (e.g. auth.users).
+    metadata = MetaData()
+    return [
+        Table(name, metadata, autoload_with=sync_conn, resolve_fks=False)
+        for name in sorted(inspect(sync_conn).get_table_names())
+    ]
 
 
 async def dump_tables(database_url: str) -> dict[str, list[dict[str, Any]]]:
@@ -67,10 +75,7 @@ async def dump_tables(database_url: str) -> dict[str, list[dict[str, Any]]]:
     tables: dict[str, list[dict[str, Any]]] = {}
     try:
         async with engine.connect() as conn:
-            existing = await conn.run_sync(lambda c: set(inspect(c).get_table_names()))
-            for table in Base.metadata.sorted_tables:
-                if table.name not in existing:
-                    continue
+            for table in await conn.run_sync(_reflect_tables):
                 pk = list(table.primary_key.columns)
                 result = await conn.execute(select(table).order_by(*pk))
                 tables[table.name] = [dict(row._mapping) for row in result]
