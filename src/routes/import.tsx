@@ -27,9 +27,11 @@ import {
   Settings2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { requireSessionForAppRoute } from "@/lib/require-session";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
+import { isDemoMode } from "@/lib/demo";
+import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import { useAuth } from "@/contexts/AuthContext";
 
 export const Route = createFileRoute("/import")({
@@ -178,6 +180,8 @@ function ImportPage() {
   const [result, setResult] = useState<ImportExecuteResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [demo, setDemo] = useState(false);
+  const apiReady = useProtectedApiReady();
 
   const [inspectSheets, setInspectSheets] = useState<InspectSheet[]>([]);
   const [inspectFileName, setInspectFileName] = useState("");
@@ -200,6 +204,12 @@ function ImportPage() {
   );
 
   useEffect(() => {
+    // Demo mode runs on mock data only — never call the backend.
+    if (isDemoMode()) {
+      setDemo(true);
+      return;
+    }
+    if (!apiReady) return;
     void (async () => {
       try {
         const r = await fetch(`${API_BASE_URL}/imports/templates`, {
@@ -213,7 +223,7 @@ function ImportPage() {
         /* optional */
       }
     })();
-  }, []);
+  }, [apiReady]);
 
   const missingPartyTargets = useMemo(() => {
     if (!isBatchMode) return hasMissingPartyTargets(mapping);
@@ -472,6 +482,30 @@ function ImportPage() {
   };
 
   const isCsv = inspectFileName.toLowerCase().endsWith(".csv");
+
+  if (demo) {
+    return (
+      <AppShell
+        title="Smart Excel Importer"
+        subtitle="Import danych z plików Excel"
+        actions={<BetaBadge showIcon />}
+      >
+        <div className="mx-auto max-w-4xl p-3 md:p-6">
+          <Card>
+            <CardContent className="space-y-3 p-6 text-sm text-muted-foreground">
+              <p>
+                Import plików Excel jest dostępny po zalogowaniu. W trybie demo pracujesz wyłącznie
+                na przykładowych danych.
+              </p>
+              <Button asChild size="sm">
+                <Link to="/auth">Zaloguj się</Link>
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell

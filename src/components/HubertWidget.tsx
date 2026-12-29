@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -6,7 +7,7 @@ import { BetaBadge } from "./BetaBadge";
 import { MessageCircle, X, Send, Bot, User as UserIcon, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { demoName, isDemoMode } from "@/lib/demo";
-import { stats, formatPLN } from "@/lib/mock-data";
+import { formatPLN } from "@/lib/mock-data";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { useBackendProfile } from "@/hooks/use-backend-profile";
 import { useAuth } from "@/contexts/AuthContext";
@@ -50,54 +51,11 @@ const API_BASE_URL =
   (import.meta.env.VITE_BACKEND_URL as string | undefined)?.replace(/\/$/, "") ||
   "http://localhost:8000";
 
-const SCRIPTED: {
-  match: RegExp;
-  reply: (ctx: ReturnType<typeof stats>, name: string) => string;
-}[] = [
-  {
-    match: /(roi|zwrot|zysk)/i,
-    reply: (s) =>
-      `Twoje ROI w portfelu Białystok wynosi około **15% powyżej średniej regionalnej**. Najlepiej radzą sobie nośniki LED 12×4m (BIA-001, BIA-004) — generują ${formatPLN(17600)} miesięcznie przy obłożeniu 100%.`,
-  },
-  {
-    match: /(wygas|expir|kończ|koniec)/i,
-    reply: (s) =>
-      `Masz **${s.expiring30} umów wygasających w ciągu 30 dni**. Najpilniejsza: BIA-007 (Lidl Polska) — 5 dni. Zalecam wysłać propozycję przedłużenia z rabatem 5% jeszcze dziś.`,
-  },
-  {
-    match: /(cena|price|stawka|wycena)/i,
-    reply: () =>
-      `Średnia stawka w Białymstoku dla LED 12×4m to **8 200 PLN/mc**. Twoja BIA-001 kosztuje 8 400 PLN — jesteś 2.4% powyżej rynku, czyli pozycjonowanie premium. Trzymaj cenę.`,
-  },
-  {
-    match: /(occupanc|obłoż|zaję)/i,
-    reply: (s) =>
-      `Obłożenie portfela: **${s.occupancy}%**. Wolne nośniki to głównie SUW-003 i BIA-005. Sugeruję obniżyć cenę BIA-005 o 8% — wejdzie na rynek w 14 dni.`,
-  },
-  {
-    match: /(strateg|plan|rozw|dorad)/i,
-    reply: () =>
-      `Strategia 90 dni: 1) **Obronić** wygasające w 30d (Lidl, Bank Pekao). 2) **Wynająć** 2 wolne nośniki w Suwałkach. 3) **Podnieść** ceny na LED-ach Białystok o 4-6% przy renewal.`,
-  },
-];
-
 const OFFTOPIC_REPLY =
   "Skupiam się na umowach i strategii billboardowej. Mogę wyjaśnić obliczenia wartości umów, pomóc wybrać lokalizację i ocenić nośniki.";
 
-function hubertReply(input: string): string {
-  const ctx = stats();
-  const name = demoName();
-  for (const rule of SCRIPTED) {
-    if (rule.match.test(input)) return rule.reply(ctx, name);
-  }
-  // Heuristic: if message has no billboard-related keyword at all → off-topic
-  if (
-    !/(billboard|nośnik|umow|klient|miasto|reklam|outdoor|portfel|bia-|suw-|lom-|aug-)/i.test(input)
-  ) {
-    return OFFTOPIC_REPLY;
-  }
-  return `Analizuję dane portfela… Twoja sytuacja wygląda stabilnie: ${ctx.occupancy}% obłożenia, ${formatPLN(ctx.monthlyRevenue)} wartości umów/mc. Doprecyzuj pytanie — interesuje Cię ROI, wygasające umowy, ceny czy strategia?`;
-}
+const DEMO_DISABLED_TEXT =
+  "Hubert — doradca AI — jest dostępny po zalogowaniu. W trybie demo nie łączymy się z serwerem ani z AI.";
 
 function hubertReplyFromLive(input: string, summary: LiveSummary): string {
   if (/(wygas|expir|kończ|koniec)/i.test(input)) {
@@ -221,11 +179,7 @@ export function HubertWidget() {
         {
           id: 1,
           role: "hubert",
-          text: demo
-            ? firstName
-              ? `Cześć ${firstName}! Przeanalizowałem Twój portfel w Białymstoku. Twoje **ROI jest 15% powyżej średniej** — jesteś profesjonalistą! Zapytaj mnie o cokolwiek związanego ze strategią billboardową.`
-              : `Cześć! Przeanalizowałem Twój portfel w Białymstoku. Twoje **ROI jest 15% powyżej średniej** — jesteś profesjonalistą! Zapytaj mnie o cokolwiek związanego ze strategią billboardową.`
-            : liveGreeting,
+          text: demo ? DEMO_DISABLED_TEXT : liveGreeting,
         },
       ]);
     }
@@ -238,17 +192,14 @@ export function HubertWidget() {
   }, [messages, open]);
 
   const send = () => {
+    // Hubert is disabled in demo mode: never call the backend/AI without a real session.
+    if (demo) return;
     const text = input.trim();
     if (!text) return;
     const userMsg: Msg = { id: Date.now(), role: "user", text };
     setMessages((m) => [...m, userMsg]);
     setInput("");
     setTimeout(async () => {
-      if (demo) {
-        const answer = hubertReply(text);
-        setMessages((m) => [...m, { id: Date.now() + 1, role: "hubert", text: answer }]);
-        return;
-      }
       try {
         const response = await fetch(`${API_BASE_URL}/hubert/ask`, {
           method: "POST",
@@ -364,20 +315,32 @@ export function HubertWidget() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2 border-t bg-card p-2">
-            <Input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") send();
-              }}
-              placeholder="Zapytaj o wartość umów, ROI, lokalizacje…"
-              className="h-9 text-sm"
-            />
-            <Button size="icon" onClick={send} className="h-9 w-9 shrink-0">
-              <Send className="h-4 w-4" />
-            </Button>
-          </div>
+          {demo ? (
+            <div className="border-t bg-card p-3 text-center text-xs text-muted-foreground">
+              <Link
+                to="/auth"
+                className="font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Zaloguj się
+              </Link>
+              , aby korzystać z doradcy AI.
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 border-t bg-card p-2">
+              <Input
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") send();
+                }}
+                placeholder="Zapytaj o wartość umów, ROI, lokalizacje…"
+                className="h-9 text-sm"
+              />
+              <Button size="icon" onClick={send} className="h-9 w-9 shrink-0">
+                <Send className="h-4 w-4" />
+              </Button>
+            </div>
+          )}
         </Card>
       )}
     </>
