@@ -13,6 +13,8 @@ os.environ["SUPABASE_URL"] = ""
 os.environ["SUPABASE_SERVICE_ROLE_KEY"] = ""
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_db_path}"
 os.environ["IMPORT_USE_LLM"] = "false"
+# Route tests authenticate via x-dev-user-* headers; production default is disabled.
+os.environ["ALLOW_DEV_AUTH_HEADERS"] = "true"
 
 
 def pytest_sessionstart(session: object) -> None:
