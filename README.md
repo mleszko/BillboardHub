@@ -145,7 +145,10 @@ Copy from `backend/.env.example` and configure:
 
 - `DATABASE_URL` (Supabase Postgres URL in production)
 - `OPENAI_API_KEY`
-- `SUPABASE_JWT_SECRET`
+- `SUPABASE_JWT_SECRET` (verifies HS256 tokens)
+- `SUPABASE_URL` (required in production: token `iss` must equal `${SUPABASE_URL}/auth/v1`; RS256/ES256 keys are fetched only from that issuer's JWKS)
+- `SUPABASE_JWT_AUDIENCE` (optional, default `authenticated`; the token `aud` must match)
+- `ALLOW_DEV_AUTH_HEADERS` (default `false`). When `true`, requests without `Authorization` may act as any user via `x-dev-user-id` / `x-dev-user-email`. Only for local development and tests: `npm run dev:backend` and the pytest suite turn it on. **Never set it in production.**
 - `ALLOWED_ORIGINS`
 
 ## Supabase (DB + Auth)
