@@ -12,6 +12,8 @@ import { stats } from "@/lib/mock-data";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
+import { useAuth } from "@/contexts/AuthContext";
+import { isSupabaseConfigured } from "@/lib/supabase-client";
 
 interface AppShellProps {
   children: ReactNode;
@@ -38,6 +40,14 @@ export function AppShell({ children, title, subtitle, actions }: AppShellProps) 
   const [notifications, setNotifications] = useState(0);
   const [globalSearch, setGlobalSearch] = useState("");
   const apiReady = useProtectedApiReady();
+  const { session, loading: authLoading } = useAuth();
+
+  // Route beforeLoad guards are skipped during SSR, so a direct link to a protected
+  // page must still be redirected to /auth on the client when there is no session.
+  useEffect(() => {
+    if (authLoading || session || isDemoMode() || !isSupabaseConfigured()) return;
+    void navigate({ to: "/auth" });
+  }, [authLoading, session, navigate]);
 
   useEffect(() => {
     let alive = true;

@@ -163,6 +163,14 @@ Copy from `backend/.env.example` and configure:
 4. Set row-level security policies based on `owner_user_id = auth.uid()` on production tables.
 5. Run migrations/schema setup (Alembic recommended next step; current backend auto-creates tables for local dev).
 
+### Access / accounts
+
+Access is invite-only. The frontend has no self-registration; accounts are created by an administrator
+(Supabase dashboard → Authentication → Users → Invite). In production, disable
+**Authentication → Sign In / Providers → "Allow new users to sign up"** — hiding the UI alone is not a
+security boundary. The public demo runs purely on mock data and never calls the backend (Hubert and
+Excel import are available only after login).
+
 ## Railway (FastAPI backend)
 
 1. Create a new Railway service from this repository.
