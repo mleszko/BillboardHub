@@ -84,6 +84,7 @@ def _upsert_value_shell(
     existing: ContractCustomValue | None,
     *,
     owner_user_id: str,
+    organization_id: str,
     contract_id: str,
     column_id: str,
 ) -> ContractCustomValue:
@@ -91,6 +92,7 @@ def _upsert_value_shell(
         return existing
     return ContractCustomValue(
         owner_user_id=owner_user_id,
+        organization_id=organization_id,
         contract_id=contract_id,
         column_id=column_id,
         status=CustomColumnValueStatus.pending,
@@ -100,14 +102,16 @@ def _upsert_value_shell(
 async def compute_custom_column_for_contract(
     *,
     db: AsyncSession,
-    owner_user_id: str,
+    user_id: str,
+    organization_id: str,
     contract: Contract,
     column: ContractCustomColumn,
 ) -> ContractCustomValue:
+    """Compute (or recompute) one value. `user_id` is recorded as the creator of new value rows."""
     existing = (
         await db.execute(
             select(ContractCustomValue).where(
-                ContractCustomValue.owner_user_id == owner_user_id,
+                ContractCustomValue.organization_id == organization_id,
                 ContractCustomValue.contract_id == contract.id,
                 ContractCustomValue.column_id == column.id,
             )
@@ -115,7 +119,8 @@ async def compute_custom_column_for_contract(
     ).scalar_one_or_none()
     value_row = _upsert_value_shell(
         existing,
-        owner_user_id=owner_user_id,
+        owner_user_id=user_id,
+        organization_id=organization_id,
         contract_id=contract.id,
         column_id=column.id,
     )
@@ -159,7 +164,8 @@ async def compute_custom_column_for_contract(
 async def compute_custom_columns_for_contracts(
     *,
     db: AsyncSession,
-    owner_user_id: str,
+    user_id: str,
+    organization_id: str,
     contracts: list[Contract],
     columns: list[ContractCustomColumn],
 ) -> None:
@@ -169,7 +175,8 @@ async def compute_custom_columns_for_contracts(
                 continue
             await compute_custom_column_for_contract(
                 db=db,
-                owner_user_id=owner_user_id,
+                user_id=user_id,
+                organization_id=organization_id,
                 contract=contract,
                 column=column,
             )
@@ -178,11 +185,11 @@ async def compute_custom_columns_for_contracts(
 async def list_custom_columns(
     *,
     db: AsyncSession,
-    owner_user_id: str,
+    organization_id: str,
 ) -> list[ContractCustomColumn]:
     result = await db.execute(
         select(ContractCustomColumn)
-        .where(ContractCustomColumn.owner_user_id == owner_user_id)
+        .where(ContractCustomColumn.organization_id == organization_id)
         .order_by(ContractCustomColumn.created_at.asc())
     )
     return result.scalars().all()
@@ -191,13 +198,15 @@ async def list_custom_columns(
 async def create_custom_column(
     *,
     db: AsyncSession,
-    owner_user_id: str,
+    user_id: str,
+    organization_id: str,
     name: str,
     prompt_template: str,
     output_type: str,
 ) -> ContractCustomColumn:
     column = ContractCustomColumn(
-        owner_user_id=owner_user_id,
+        owner_user_id=user_id,
+        organization_id=organization_id,
         name=name.strip(),
         prompt_template=prompt_template.strip(),
         output_type=_output_type_from_string(output_type),
@@ -211,18 +220,22 @@ async def create_custom_column(
 async def recompute_custom_values_for_column(
     *,
     db: AsyncSession,
-    owner_user_id: str,
+    user_id: str,
+    organization_id: str,
     column: ContractCustomColumn,
 ) -> None:
     contracts_result = await db.execute(
-        select(Contract).where(Contract.owner_user_id == owner_user_id).order_by(Contract.expiry_date.asc())
+        select(Contract)
+        .where(Contract.organization_id == organization_id)
+        .order_by(Contract.expiry_date.asc())
     )
     contracts = contracts_result.scalars().all()
     if not contracts:
         return
     await compute_custom_columns_for_contracts(
         db=db,
-        owner_user_id=owner_user_id,
+        user_id=user_id,
+        organization_id=organization_id,
         contracts=contracts,
         columns=[column],
     )
@@ -232,13 +245,14 @@ async def compute_active_columns_for_contracts(
     *,
     db: AsyncSession,
     user_id: str,
+    organization_id: str,
     contracts: list[Contract],
 ) -> None:
     if not contracts:
         return
     result = await db.execute(
         select(ContractCustomColumn).where(
-            ContractCustomColumn.owner_user_id == user_id,
+            ContractCustomColumn.organization_id == organization_id,
             ContractCustomColumn.is_active.is_(True),
         )
     )
@@ -247,7 +261,8 @@ async def compute_active_columns_for_contracts(
         return
     await compute_custom_columns_for_contracts(
         db=db,
-        owner_user_id=user_id,
+        user_id=user_id,
+        organization_id=organization_id,
         contracts=contracts,
         columns=columns,
     )

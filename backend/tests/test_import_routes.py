@@ -5,6 +5,7 @@ from openpyxl import Workbook
 
 from app.api.routes.imports import _normalize_sheet_names
 from app.main import app
+from tests.conftest import set_membership
 
 
 def test_normalize_sheet_names_preserves_significant_whitespace() -> None:
@@ -24,6 +25,7 @@ def test_guess_mapping_batch_accepts_sheet_name_with_trailing_space() -> None:
     workbook.save(file_buffer)
 
     with TestClient(app) as client:
+        set_membership("sheet-name-user")
         response = client.post(
             "/imports/guess-mapping-batch",
             headers={"x-dev-user-id": "sheet-name-user"},

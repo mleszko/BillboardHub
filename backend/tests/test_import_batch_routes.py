@@ -10,6 +10,7 @@ from app.core.auth import UserContext, ensure_profile
 from app.core.database import init_db
 from app.main import app
 from app.services.import_adapters.fingerprint import header_fingerprint_from_column_names
+from tests.conftest import set_membership
 
 
 def _build_multisheet_workbook() -> bytes:
@@ -66,6 +67,7 @@ def test_guess_mapping_batch_creates_per_sheet_sessions(monkeypatch) -> None:
 
     app.dependency_overrides[ensure_profile] = _fake_user
     asyncio.run(init_db())
+    set_membership("user-batch-1")
     client = TestClient(app)
     data = _build_multisheet_workbook()
 
@@ -110,6 +112,7 @@ def test_confirm_mapping_batch_aggregates_results(monkeypatch) -> None:
 
     app.dependency_overrides[ensure_profile] = _fake_user
     asyncio.run(init_db())
+    set_membership("user-batch-2")
     client = TestClient(app)
     data = _build_multisheet_workbook()
     guess = client.post(
@@ -143,7 +146,7 @@ def test_confirm_mapping_batch_aggregates_results(monkeypatch) -> None:
 
     confirm = client.post(
         "/imports/confirm-mapping-batch",
-        json={"owner_user_id": "user-batch-2", "sheets": sheets},
+        json={"sheets": sheets},
         headers={"x-dev-user-id": "user-batch-2", "x-dev-user-email": "batch2@example.com"},
     )
     assert confirm.status_code == 200

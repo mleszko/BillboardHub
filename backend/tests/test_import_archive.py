@@ -14,6 +14,7 @@ from openpyxl import Workbook
 
 from app.main import app
 from app.services import import_archive
+from tests.conftest import set_membership
 
 
 def _configured(monkeypatch: pytest.MonkeyPatch, calls: list) -> None:
@@ -114,6 +115,7 @@ def test_guess_mapping_batch_archives_once_and_stores_pointer(monkeypatch: pytes
     workbook.save(buffer)
 
     with TestClient(app) as client:
+        set_membership("archive-hook-user")
         response = client.post(
             "/imports/guess-mapping-batch",
             headers={"x-dev-user-id": "archive-hook-user"},
@@ -143,6 +145,7 @@ def test_guess_mapping_without_archive_pointer_keeps_session_payload(monkeypatch
     monkeypatch.setattr("app.api.routes.imports.archive_uploaded_file", no_archive)
 
     with TestClient(app) as client:
+        set_membership("archive-hook-user-2")
         response = client.post(
             "/imports/guess-mapping",
             headers={"x-dev-user-id": "archive-hook-user-2"},

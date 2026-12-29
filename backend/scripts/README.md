@@ -1,7 +1,7 @@
 # Export i backup (CLI)
 
 Skrypty eksportu i backupu są samodzielne: tylko czytają bazę (`DATABASE_URL`) i Supabase Storage.
-Nie zmieniają schematu ani danych. Wyjątkiem jest `backfill_organizations` (sekcja 3), który zapisuje dane tylko z `--apply`.
+Nie zmieniają schematu ani danych. Wyjątkiem są `backfill_organizations` (sekcja 3) i `add_org_member` (sekcja 4), które zapisują dane tylko z `--apply`.
 Wszystkie skrypty uruchamiaj z katalogu `backend/`.
 
 ## 0. Skąd eksport bierze plik klienta
@@ -108,6 +108,35 @@ python -m scripts.backfill_organizations --org-name "Rutkowski Development" --ad
 
 Wymaga schematu `0002`, czyli jednego startu aplikacji albo `alembic upgrade head` (zob. `DATABASE_SCHEMA.md`, sekcja 3.11).
 Przed `--apply` na produkcji zrób backup (`python -m scripts.backup_full_zip`).
+
+## 4. Organizacje: dodanie użytkownika i kolejność wdrożenia
+
+Dane (umowy, importy, kolumny własne) są wspólne dla całej organizacji. Kto nie ma członkostwa, dostaje 403
+(„not_a_member”). Rola `viewer` tylko czyta, `member` i `admin` mogą też zapisywać, a „usuń wszystkie umowy” może tylko `admin`.
+
+```bash
+python -m scripts.add_org_member --email anna@firma.pl --org-name "Rutkowski Development"                  # dry run
+python -m scripts.add_org_member --email anna@firma.pl --org-name "Rutkowski Development" --role viewer --apply
+python -m scripts.add_org_member --email anna@firma.pl --org-id <uuid> --role member --expires-days 30 --apply
+```
+
+- Jeśli istnieje profil z tym e-mailem (osoba już się logowała), skrypt dodaje członkostwo
+  albo zmienia rolę, jeśli osoba już jest w tej organizacji.
+- Jeśli profilu nie ma, skrypt tworzy zaproszenie (`organization_invites`, domyślnie ważne 14 dni) albo odświeża
+  oczekujące zaproszenie. Przy pierwszym logowaniu z tym e-mailem (wielkość liter bez znaczenia) backend sam
+  je akceptuje i tworzy członkostwo z rolą z zaproszenia. Nie trzeba wysyłać linku ani tokenu.
+- Użytkownik może należeć tylko do jednej organizacji. Członkostwo w innej organizacji jest zgłaszane jako błąd (kod `1`).
+
+Kolejność wdrożenia współdzielenia danych (PR2):
+
+1. Backup: `python -m scripts.backup_full_zip`.
+2. `python -m scripts.backfill_organizations --org-name "…" --admin-email … --apply` (sekcja 3).
+   Bez tego obecni użytkownicy po wdrożeniu dostaną 403.
+3. Wdrożenie backendu i frontendu. Od teraz każdy zapis ustawia `organization_id`.
+4. Ponownie `python -m scripts.backfill_organizations --org-name "…" --apply`. Uzupełnia wiersze zapisane
+   przez starą wersję między krokiem 2 a 3; dry run powinien pokazać 0 wierszy „still without organization”.
+5. `alembic upgrade 0003` (`organization_id NOT NULL`). Migracja przerywa się z jasnym komunikatem, jeśli zostały
+   wiersze bez organizacji. Nie jest wykonywana przy starcie aplikacji.
 
 ## Szybka weryfikacja
 
