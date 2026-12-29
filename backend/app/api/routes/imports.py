@@ -112,6 +112,7 @@ def _contract_model_fields() -> list[str]:
     excluded = {
         "id",
         "owner_user_id",
+        "organization_id",
         "created_at",
         "updated_at",
         "source_file_name",

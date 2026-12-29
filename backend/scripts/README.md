@@ -1,7 +1,8 @@
 # Export i backup (CLI)
 
-Oba skrypty są samodzielne: tylko czytają bazę (`DATABASE_URL`) i Supabase Storage.
-Nie zmieniają schematu ani danych. Uruchamiaj je z katalogu `backend/`.
+Skrypty eksportu i backupu są samodzielne: tylko czytają bazę (`DATABASE_URL`) i Supabase Storage.
+Nie zmieniają schematu ani danych. Wyjątkiem jest `backfill_organizations` (sekcja 3), który zapisuje dane tylko z `--apply`.
+Wszystkie skrypty uruchamiaj z katalogu `backend/`.
 
 ## 0. Skąd eksport bierze plik klienta
 
@@ -79,6 +80,28 @@ Kod wyjścia `2` oznacza, że ZIP powstał, ale części plików ze Storage nie 
 Pobieranie plików wymaga `SUPABASE_URL` i `SUPABASE_SERVICE_ROLE_KEY`.
 
 Backup nie obejmuje schematu `auth` Supabase (kont użytkowników). Supabase obsługuje go własnymi backupami.
+
+## 3. Organizacje: backfill (jednorazowo, potem w razie potrzeby)
+
+Ten skrypt **zapisuje** dane, ale tylko z `--apply`. Domyślnie robi dry run: wykonuje wszystko w transakcji,
+wypisuje plan i ją wycofuje. Można go uruchamiać wielokrotnie, bo istniejące członkostwa i ustawione `organization_id` zostają bez zmian.
+
+```bash
+python -m scripts.backfill_organizations                                  # dry run
+python -m scripts.backfill_organizations --org-name "Rutkowski Development" --admin-email szef@firma.pl
+python -m scripts.backfill_organizations --org-name "Rutkowski Development" --admin-email szef@firma.pl --apply
+```
+
+- Bez `--org-name` użytkownicy są grupowani po `profiles.company_name` (bez różnicy wielkości liter i spacji).
+  Użytkownik bez nazwy firmy dostaje własną organizację nazwaną jego e-mailem.
+- Z `--org-name` wszystkie profile trafiają do jednej organizacji.
+- Adminem zostaje najstarszy nowy członek organizacji bez admina, albo osoba z `--admin-email` (istniejące członkostwo zostaje wtedy podniesione do admina).
+- Wiersze z `owner_user_id` członka dostają `organization_id`, ale tylko tam, gdzie jest `NULL`.
+  Wiersze właścicieli bez profilu zostają puste i są liczone w raporcie („still without organization”).
+- Kod `1` oznacza błąd, np. nieznany `--admin-email`, konflikt organizacji albo brak schematu. Wtedy nic nie jest zapisywane.
+
+Wymaga schematu `0002`, czyli jednego startu aplikacji albo `alembic upgrade head` (zob. `DATABASE_SCHEMA.md`, sekcja 3.11).
+Przed `--apply` na produkcji zrób backup (`python -m scripts.backup_full_zip`).
 
 ## Szybka weryfikacja
 
