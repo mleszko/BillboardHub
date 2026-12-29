@@ -14,6 +14,8 @@ import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import { useAuth } from "@/contexts/AuthContext";
 import { isSupabaseConfigured } from "@/lib/supabase-client";
+import { useOrgMembership } from "@/hooks/use-org-membership";
+import { friendlyApiErrorDetail } from "@/lib/api-errors";
 
 interface AppShellProps {
   children: ReactNode;
@@ -41,6 +43,7 @@ export function AppShell({ children, title, subtitle, actions }: AppShellProps) 
   const [globalSearch, setGlobalSearch] = useState("");
   const apiReady = useProtectedApiReady();
   const { session, loading: authLoading } = useAuth();
+  const membership = useOrgMembership();
 
   // Route beforeLoad guards are skipped during SSR, so a direct link to a protected
   // page must still be redirected to /auth on the client when there is no session.
@@ -140,6 +143,21 @@ export function AppShell({ children, title, subtitle, actions }: AppShellProps) 
           <h1 className="text-base font-semibold tracking-tight">{title}</h1>
           {subtitle && <p className="text-xs text-muted-foreground">{subtitle}</p>}
         </div>
+        {membership.status === "no_membership" && (
+          <div
+            role="alert"
+            className="border-b border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive md:px-6"
+          >
+            {friendlyApiErrorDetail("not_a_member")}
+          </div>
+        )}
+        {membership.role === "viewer" && (
+          <div className="border-b bg-muted px-4 py-2 text-xs text-muted-foreground md:px-6">
+            Tryb tylko do odczytu
+            {membership.organizationName ? ` (${membership.organizationName})` : ""}: możesz
+            przeglądać umowy i pytać Huberta, ale nie możesz ich zmieniać ani importować.
+          </div>
+        )}
         <main className="flex-1 bg-background">{children}</main>
       </SidebarInset>
       <HubertWidget />

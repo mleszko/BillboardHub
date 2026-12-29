@@ -32,7 +32,8 @@ import { requireSessionForAppRoute } from "@/lib/require-session";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { isDemoMode } from "@/lib/demo";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
-import { useAuth } from "@/contexts/AuthContext";
+import { useOrgMembership } from "@/hooks/use-org-membership";
+import { apiErrorMessage } from "@/lib/api-errors";
 
 export const Route = createFileRoute("/import")({
   beforeLoad: () => requireSessionForAppRoute(),
@@ -146,6 +147,8 @@ type ImportExecuteResponse = {
   valid_rows: number;
   invalid_rows: number;
   imported_rows: number;
+  /** Rows skipped because they matched several existing contracts in the organization. */
+  ambiguous_rows?: number;
 };
 
 type SheetImportExecuteItem = {
@@ -159,6 +162,7 @@ type ImportExecuteBatchResponse = {
   valid_rows: number;
   invalid_rows: number;
   imported_rows: number;
+  ambiguous_rows?: number;
   sheets: SheetImportExecuteItem[];
   errors_preview: unknown[];
 };
@@ -169,7 +173,7 @@ const API_BASE_URL =
 
 function ImportPage() {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const membership = useOrgMembership();
   const fileRef = useRef<File | null>(null);
   const [stage, setStage] = useState<Stage>("upload");
   const [proposal, setProposal] = useState<MappingProposalResponse | null>(null);
@@ -264,8 +268,7 @@ function ImportPage() {
         body: formData,
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się odczytać struktury pliku.");
+        throw new Error(await apiErrorMessage(response, "Nie udało się odczytać struktury pliku."));
       }
       const data = (await response.json()) as { file_name: string; sheets: InspectSheet[] };
       setInspectFileName(data.file_name);
@@ -315,8 +318,9 @@ function ImportPage() {
         },
       );
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się odczytać i zmapować pliku.");
+        throw new Error(
+          await apiErrorMessage(response, "Nie udało się odczytać i zmapować pliku."),
+        );
       }
       if (useBatchEndpoint) {
         const data = (await response.json()) as MappingProposalBatchResponse;
@@ -381,7 +385,6 @@ function ImportPage() {
       const endpoint = isBatchMode ? "confirm-mapping-batch" : "confirm-mapping";
       const body = isBatchMode
         ? {
-            owner_user_id: user?.id ?? proposal.owner_user_id,
             sheets: batchProposals.map((sheet) => ({
               sheet_name: sheet.sheet_name,
               session_id: sheet.proposal.session_id,
@@ -397,7 +400,6 @@ function ImportPage() {
           }
         : {
             session_id: proposal.session_id,
-            owner_user_id: user?.id ?? proposal.owner_user_id,
             mapping: mapping.map((item) => ({
               source_column_name: item.source_column_name,
               target_field_name: item.target_field_name,
@@ -434,8 +436,9 @@ function ImportPage() {
         body: JSON.stringify(body),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Potwierdzenie mapowania nie powiodło się.");
+        throw new Error(
+          await apiErrorMessage(response, "Potwierdzenie mapowania nie powiodło się."),
+        );
       }
       const data = isBatchMode
         ? ((await response.json()) as ImportExecuteBatchResponse)
@@ -448,10 +451,16 @@ function ImportPage() {
             valid_rows: data.valid_rows,
             invalid_rows: data.invalid_rows,
             imported_rows: data.imported_rows,
+            ambiguous_rows: data.ambiguous_rows,
           }
         : (data as ImportExecuteResponse);
       setResult(finalResult);
       toast.success(`Zaimportowano ${finalResult.imported_rows} rekordów.`);
+      if (finalResult.ambiguous_rows) {
+        toast.warning(
+          `Pominięto ${finalResult.ambiguous_rows} wierszy pasujących do kilku istniejących umów — sprawdź je ręcznie.`,
+        );
+      }
       await navigate({ to: "/app" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Import nie powiódł się.");
@@ -482,6 +491,30 @@ function ImportPage() {
   };
 
   const isCsv = inspectFileName.toLowerCase().endsWith(".csv");
+
+  if (!demo && membership.status === "member" && !membership.canWrite) {
+    return (
+      <AppShell
+        title="Smart Excel Importer"
+        subtitle="Import danych z plików Excel"
+        actions={<BetaBadge showIcon />}
+      >
+        <div className="mx-auto max-w-4xl p-3 md:p-6">
+          <Card>
+            <CardContent className="space-y-3 p-6 text-sm text-muted-foreground">
+              <p>
+                Masz dostęp tylko do odczytu. Import danych może wykonać członek lub administrator
+                organizacji.
+              </p>
+              <Button asChild size="sm" variant="outline">
+                <Link to="/contracts">Przejdź do umów</Link>
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      </AppShell>
+    );
+  }
 
   if (demo) {
     return (

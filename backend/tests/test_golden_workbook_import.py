@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from tests.conftest import set_membership
 
 _DEV_HEADERS = {
     "x-dev-user-id": "golden-import-user",
@@ -35,6 +36,7 @@ def test_golden_workbook_imports_with_auto_header() -> None:
     upload_name = "workbook.xlsx"
 
     with TestClient(app) as client:
+        set_membership("golden-import-user")
         client.get("/health")
 
         insp = client.post(
@@ -81,10 +83,8 @@ def test_golden_workbook_imports_with_auto_header() -> None:
             assert isinstance(parse_options.get("header_fingerprint"), str)
             assert proposal.get("guessed_by_model") == "adapter:known_workbook_v1"
 
-        owner_id = proposal["owner_user_id"]
         payload = {
             "session_id": proposal["session_id"],
-            "owner_user_id": owner_id,
             "mapping": [
                 {
                     "source_column_name": m["source_column_name"],

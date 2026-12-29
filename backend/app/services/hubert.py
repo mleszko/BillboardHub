@@ -58,10 +58,11 @@ def _default_reply(mode: AppMode) -> str:
     )
 
 
-async def _portfolio_context(db: AsyncSession, user_id: str) -> dict[str, Any]:
+async def _portfolio_context(db: AsyncSession, organization_id: str) -> dict[str, Any]:
+    # Hubert advises on the organization's shared portfolio (all members' contracts).
     result = await db.execute(
         select(Contract)
-        .where(Contract.owner_user_id == user_id)
+        .where(Contract.organization_id == organization_id)
         .order_by(Contract.expiry_date.asc())
         .limit(250)
     )
@@ -137,12 +138,17 @@ def _user_prompt(message: str, portfolio: dict[str, Any]) -> str:
     )
 
 
+class ConversationNotFoundError(LookupError):
+    """The conversation does not exist or belongs to another user / organization."""
+
+
 class HubertService:
     async def _persist_message(
         self,
         db: AsyncSession,
         conversation_id: str,
         owner_user_id: str,
+        organization_id: str,
         role: str,
         content: str,
     ) -> None:
@@ -150,17 +156,38 @@ class HubertService:
             HubertMessage(
                 conversation_id=conversation_id,
                 owner_user_id=owner_user_id,
+                organization_id=organization_id,
                 role=role,
                 content=content,
             )
         )
 
-    async def chat(self, db: AsyncSession, request: HubertRequest, user_id: str) -> HubertResponse:
+    async def chat(
+        self,
+        db: AsyncSession,
+        request: HubertRequest,
+        user_id: str,
+        organization_id: str,
+    ) -> HubertResponse:
+        """Conversations stay private to their author; the portfolio context is organization-wide."""
         mode = _normalize_mode(request.mode)
         conversation_id = request.conversation_id
-        if not conversation_id:
+        if conversation_id:
+            owned = (
+                await db.execute(
+                    select(HubertConversation.id).where(
+                        HubertConversation.id == conversation_id,
+                        HubertConversation.owner_user_id == user_id,
+                        HubertConversation.organization_id == organization_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if owned is None:
+                raise ConversationNotFoundError(conversation_id)
+        else:
             conversation = HubertConversation(
                 owner_user_id=user_id,
+                organization_id=organization_id,
                 mode=mode,
                 title="Hubert Conversation",
                 system_prompt_version="v2",
@@ -173,11 +200,12 @@ class HubertService:
             db=db,
             conversation_id=conversation_id,
             owner_user_id=user_id,
+            organization_id=organization_id,
             role="user",
             content=request.message,
         )
 
-        portfolio = await _portfolio_context(db=db, user_id=user_id)
+        portfolio = await _portfolio_context(db=db, organization_id=organization_id)
         try:
             payload, _used_model = chat_json_with_fallback(
                 use_case="hubert",
@@ -193,6 +221,7 @@ class HubertService:
             db=db,
             conversation_id=conversation_id,
             owner_user_id=user_id,
+            organization_id=organization_id,
             role="assistant",
             content=reply,
         )

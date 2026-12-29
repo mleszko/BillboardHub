@@ -7,10 +7,11 @@ Design priorities: **Auth Mode stability**, auditability of imports, and strict 
 
 - Supabase Auth remains the source of truth for authentication (`auth.users`).
 - Application data lives in `public` schema and references `auth.users.id`.
-- Every business row is scoped by `owner_user_id` (single-tenant-per-user baseline, extensible later).
-- Organizations (expand phase): every table with `owner_user_id` also has a nullable `organization_id`
-  (FK `fk_<table>_organization_id` → `organizations.id`, index `ix_<table>_organization_id`).
-  It is filled by `scripts/backfill_organizations.py`; queries still filter by `owner_user_id` until a later change switches them.
+- Business data is shared per organization: every table with `owner_user_id` also has `organization_id`
+  (FK `fk_<table>_organization_id` → `organizations.id`, index `ix_<table>_organization_id`), and the API
+  filters by the caller's `organization_id` (section 3.10). `owner_user_id` now means "created by".
+  Exception: Hubert conversations/messages are private (filtered by `owner_user_id` AND `organization_id`).
+  Existing rows are filled by `scripts/backfill_organizations.py`; Alembic `0003` makes the column NOT NULL (section 3.11).
 - AI import flow is fully traceable: upload -> guessed mapping -> user-confirmed mapping -> imported rows.
 - Demo features are isolated in dedicated tables and can be disabled by mode.
 
@@ -355,7 +356,36 @@ CREATE TABLE organization_invites (
 Indexes: `ix_organization_members_organization_id`, `ix_organization_invites_organization_id`, `ix_organization_invites_email`.
 
 API: `GET /org/me` returns `{user_id, role, organization: {id, name, created_at}}`, or 404 without a membership.
-Backend dependencies: `app.core.membership.get_current_membership` (403 without membership) and `require_role(*roles)`.
+Backend dependencies (`app.core.membership`):
+
+- `get_current_membership`: any role, used for reads. Returns 403 with a `not_a_member: …` detail without a membership.
+- `require_writer` (`admin`, `member`): all writes (contracts, photos, custom columns, imports). A viewer gets 403 `read_only: …`.
+- `require_admin`: `DELETE /contracts` (delete the whole organization portfolio).
+- `require_role(*roles)`: generic factory for the above.
+
+Access rules:
+
+- All `/contracts`, `/contracts/custom-columns` and `/imports` queries filter by `organization_id`.
+- Writes set `owner_user_id` (current user) and `organization_id` server-side. Client-sent values are ignored.
+- Hubert (`POST /hubert/ask`) is open to every role, including viewer. Its portfolio context is organization-wide.
+  Conversations are private: a foreign `conversation_id` returns 404.
+
+Invites: when a logged-in user has no membership, the first request auto-accepts the newest invite where:
+
+- the e-mail matches case-insensitively (the e-mail comes from the verified Supabase token);
+- it is not yet accepted;
+- it is not expired.
+
+It creates the membership with the invite role and sets `accepted_at`. Invites/memberships are created by
+`scripts/add_org_member.py` (see `backend/scripts/README.md`, section 4).
+
+Import is merge-only. Rows from an import update/create contracts in the organization, and nothing is deleted.
+The ex-"source of truth" sync that deleted contracts missing from the file was removed. A future "replace" mode must be
+admin-only with a dry-run preview. Re-import rules:
+
+- Empty cells / placeholders never overwrite existing values.
+- A row matching several contracts on its strongest key is skipped and reported (`ambiguous_rows`).
+  Exception: one of them was imported from the same file + row number.
 
 ---
 
@@ -365,6 +395,10 @@ Backend dependencies: `app.core.membership.get_current_membership` (403 without 
 
 - `0001` baseline = schema on `main` before organizations. Only fresh databases run it; existing ones are stamped.
 - `0002` expand = the organization tables + nullable `organization_id` columns. It is idempotent.
+- `0003` enforce = `organization_id NOT NULL` on the 8 tenant tables. It refuses to run (clear error, nothing changed)
+  while any row has `organization_id IS NULL`, so run `scripts.backfill_organizations --apply` first.
+  It is **not** part of the startup ALTER path. Note: the ORM models keep `nullable=True` (legacy-row tests/scripts use
+  `create_all`), so after `0003` `alembic check` reports nullability drift on these columns. This is expected.
 
 App startup (`init_db`: `create_all` + ad-hoc ALTERs) **still runs** and creates the same `0002` objects with the same names,
 so a deploy works without running Alembic. Existing database (Supabase), once:
@@ -372,11 +406,21 @@ so a deploy works without running Alembic. Existing database (Supabase), once:
 ```bash
 cd backend
 alembic stamp 0001        # "this DB already has the baseline"
-alembic upgrade head      # 0002: creates what is missing, no-op if startup already did it
+alembic upgrade 0002      # creates what is missing, no-op if startup already did it (head = 0003, see below)
 alembic check             # expect "No new upgrade operations detected"
 ```
 
 New schema changes should go through new Alembic revisions. The ALTER list in `database.py` stays only for older deployments.
+
+Deploy order for shared organization data:
+
+1. Backup.
+2. `backfill_organizations --apply`.
+3. Deploy the org-scoped backend/frontend.
+4. `backfill_organizations --apply` again, for rows written by the old version in between.
+5. `alembic upgrade 0003`.
+
+Details: `backend/scripts/README.md`, section 4.
 
 ---
 
@@ -430,6 +474,7 @@ Planned Row-Level Security strategy:
 
 ## 7) Open Decisions for Next Step
 
-- Team accounts: foundation added (section 3.10). Still open: switching queries to `organization_id`, invite flow/UI, RLS per organization.
+- Team accounts: queries are organization-scoped (section 3.10). Still open: invite/member management UI, import "replace" mode
+  (admin-only, dry-run preview), RLS per organization.
 - Whether geospatial indexing (PostGIS) is needed now or in demo phase.
 - Whether contract financials should split into separate normalized value tables.

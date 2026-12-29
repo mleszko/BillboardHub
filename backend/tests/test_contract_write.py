@@ -1,14 +1,24 @@
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.constants import PLACEHOLDER_CONTRACT_EXPIRY
 from app.main import app
+from tests.conftest import set_membership
 
 _DEV_HEADERS = {
     "x-dev-user-id": "contract-write-user",
     "x-dev-user-email": "write@billboardhub.test",
 }
+
+
+@pytest.fixture(autouse=True)
+def _memberships() -> None:
+    set_membership("contract-write-user")
+    # Separate organizations: bulk delete must not cross organization boundaries.
+    set_membership("bulk-delete-a", role="admin")
+    set_membership("bulk-delete-b", role="admin")
 
 
 def test_create_contract_requires_auth() -> None:
@@ -71,7 +81,7 @@ def test_create_and_patch_contract() -> None:
         assert updated["expiry_unknown"] is False
 
 
-def test_delete_all_contracts_only_for_current_user() -> None:
+def test_delete_all_contracts_only_for_current_organization() -> None:
     with TestClient(app) as client:
         client.get("/health")
         user_a = {"x-dev-user-id": "bulk-delete-a", "x-dev-user-email": "a@billboardhub.test"}

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 CANONICAL_FIELDS = [
@@ -101,9 +101,10 @@ class SheetMappingOverride(BaseModel):
     mapping: list[MappingConfirmationItem]
 
 
+# Request models intentionally have no owner_user_id / organization_id: tenant scope comes from
+# the authenticated membership. Extra client-sent keys are ignored by pydantic.
 class ImportMappingConfirmationRequest(BaseModel):
     session_id: str
-    owner_user_id: str
     mapping: list[MappingConfirmationItem]
     sheet_overrides: list[SheetMappingOverride] = []
 
@@ -116,7 +117,6 @@ class SheetImportMappingConfirmationRequest(BaseModel):
 
 
 class ImportMappingConfirmationBatchRequest(BaseModel):
-    owner_user_id: str
     sheets: list[SheetImportMappingConfirmationRequest]
 
 
@@ -127,6 +127,8 @@ class ImportExecuteResponse(BaseModel):
     valid_rows: int
     invalid_rows: int
     imported_rows: int
+    # Valid rows skipped because they matched several existing contracts (counted in invalid_rows).
+    ambiguous_rows: int = 0
     errors_preview: list[dict]
 
 
@@ -141,6 +143,7 @@ class ImportExecuteBatchResponse(BaseModel):
     valid_rows: int
     invalid_rows: int
     imported_rows: int
+    ambiguous_rows: int = 0
     sheets: list[SheetImportExecuteItem]
     errors_preview: list[dict]
 
@@ -174,6 +177,9 @@ class ContractsListItem(BaseModel):
 
 
 class ContractCustomColumnItem(BaseModel):
+    # Routes return ORM rows (ContractCustomColumn) directly.
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     name: str
     prompt_template: str
@@ -199,7 +205,6 @@ class ContractsListResponse(BaseModel):
 
 
 class ContractCustomColumnCreateRequest(BaseModel):
-    owner_user_id: str
     name: str
     prompt_template: str
     output_type: str = "text"
