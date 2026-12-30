@@ -4,11 +4,44 @@ import { Card, CardContent } from "@/components/ui/card";
 import { billboards, formatPLN } from "@/lib/mock-data";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Input } from "@/components/ui/input";
-import { Search, MapPin, Eye } from "lucide-react";
-import { useState, useMemo } from "react";
+import { Search, MapPin, LoaderCircle, TriangleAlert, ImageOff } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BillboardDetailPanel } from "@/components/BillboardDetailPanel";
 import { requireSessionForAppRoute } from "@/lib/require-session";
+import { isDemoMode } from "@/lib/demo";
+import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
+import { getBackendAuthHeaders } from "@/lib/backend-auth";
+import { contractStatusFromBackend } from "@/lib/contract-utils";
+import type { Billboard } from "@/lib/mock-data";
+
+type BackendContract = {
+  id: string;
+  contract_number?: string | null;
+  billboard_code?: string | null;
+  asset_name?: string | null;
+  billboard_type?: string | null;
+  advertiser_name?: string | null;
+  city?: string | null;
+  location_address?: string | null;
+  surface_size?: string | null;
+  start_date?: string | null;
+  expiry_date?: string | null;
+  expiry_unknown?: boolean;
+  contract_status?: string | null;
+  monthly_rent_net?: number | null;
+  photo_url?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+};
+
+type ContractsResponse = {
+  items?: BackendContract[];
+};
+
+const API_BASE_URL =
+  (import.meta.env.VITE_BACKEND_URL as string | undefined)?.replace(/\/$/, "") ||
+  "http://localhost:8000";
 
 export const Route = createFileRoute("/inventory")({
   beforeLoad: () => requireSessionForAppRoute(),
@@ -24,18 +57,135 @@ export const Route = createFileRoute("/inventory")({
   component: InventoryPage,
 });
 
+function InventoryImage({ billboard }: { billboard: Billboard }) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [billboard.creativePhoto]);
+
+  if (!billboard.creativePhoto || failed) {
+    return (
+      <div className="flex h-full items-center justify-center gap-2 bg-muted text-xs text-muted-foreground">
+        <ImageOff className="h-4 w-4" />
+        Brak zdjęcia
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={billboard.creativePhoto}
+      alt={billboard.client ?? "Nośnik bez umowy"}
+      loading="lazy"
+      className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function InventoryPage() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "vacant" | "critical">("all");
-  const [selected, setSelected] = useState<(typeof billboards)[number] | null>(null);
+  const [demo, setDemo] = useState(false);
+  const [backendRows, setBackendRows] = useState<Billboard[]>([]);
+  const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Billboard | null>(null);
   const [open, setOpen] = useState(false);
+  const apiReady = useProtectedApiReady();
+
+  useEffect(() => {
+    setDemo(isDemoMode());
+  }, []);
+
+  useEffect(() => {
+    if (demo) {
+      setReady(true);
+      setLoadError(null);
+      return;
+    }
+    if (!apiReady) {
+      setReady(false);
+      return;
+    }
+
+    let alive = true;
+    const load = async () => {
+      try {
+        setLoadError(null);
+        const response = await fetch(`${API_BASE_URL}/contracts`, {
+          headers: await getBackendAuthHeaders(),
+        });
+        if (!response.ok) {
+          throw new Error(`Nie udało się pobrać umów (${response.status}).`);
+        }
+        const payload = (await response.json()) as ContractsResponse;
+        if (!alive) return;
+
+        const rows = (payload.items ?? []).map<Billboard>((item) => {
+          const type =
+            item.billboard_type === "led"
+              ? "LED"
+              : item.billboard_type === "backlight"
+                ? "Backlight"
+                : item.billboard_type === "citylight"
+                  ? "Citylight"
+                  : item.billboard_type === "frontlight"
+                    ? "Frontlight"
+                    : "—";
+
+          return {
+            id: item.id,
+            code:
+              item.asset_name?.trim() ||
+              item.billboard_code?.trim() ||
+              item.contract_number?.trim() ||
+              `CTR-${item.id.slice(0, 8).toUpperCase()}`,
+            city: item.city?.trim() || "—",
+            address: item.location_address?.trim() || "—",
+            lat: typeof item.latitude === "number" ? item.latitude : 0,
+            lng: typeof item.longitude === "number" ? item.longitude : 0,
+            type,
+            size: item.surface_size?.trim() || "—",
+            monthlyPrice: typeof item.monthly_rent_net === "number" ? item.monthly_rent_net : 0,
+            monthlyPriceKnown: typeof item.monthly_rent_net === "number",
+            status: contractStatusFromBackend(
+              item.contract_status || "",
+              item.expiry_date,
+              item.expiry_unknown,
+            ),
+            client: item.advertiser_name?.trim() || undefined,
+            contractStart: item.start_date || undefined,
+            contractEnd: item.expiry_unknown ? undefined : item.expiry_date || undefined,
+            expiryUnknown: Boolean(item.expiry_unknown),
+            creativePhoto: item.photo_url?.trim() || "",
+          };
+        });
+        setBackendRows(rows);
+      } catch (err) {
+        if (!alive) return;
+        setBackendRows([]);
+        setLoadError(err instanceof Error ? err.message : "Nie udało się pobrać umów.");
+      } finally {
+        if (alive) setReady(true);
+      }
+    };
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [apiReady, demo]);
+
+  const sourceRows = demo ? billboards : backendRows;
 
   const items = useMemo(() => {
-    return billboards.filter((b) => {
-      if (filter === "active" && b.status !== "active") return false;
+    return sourceRows.filter((b) => {
+      if (filter === "active" && b.status !== "active" && b.status !== "expiring_soon")
+        return false;
       if (filter === "vacant" && b.status !== "vacant") return false;
       if (filter === "critical" && b.status !== "critical") return false;
-      const ql = q.toLowerCase();
+      const ql = q.toLowerCase().trim();
       return (
         !ql ||
         b.code.toLowerCase().includes(ql) ||
@@ -44,11 +194,25 @@ function InventoryPage() {
         b.client?.toLowerCase().includes(ql)
       );
     });
-  }, [q, filter]);
+  }, [sourceRows, q, filter]);
 
   return (
-    <AppShell title="Inventory" subtitle={`${billboards.length} nośników w portfelu`}>
+    <AppShell
+      title="Inventory"
+      subtitle={`${items.length} w widoku · ${sourceRows.length} łącznie w portfelu`}
+    >
       <div className="space-y-4 p-3 md:space-y-5 md:p-6">
+        {demo && (
+          <div className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+            Tryb demonstracyjny — dane są przykładowe.
+          </div>
+        )}
+        {loadError && (
+          <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+            <TriangleAlert className="h-4 w-4" />
+            {loadError}
+          </div>
+        )}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative max-w-md flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -69,52 +233,70 @@ function InventoryPage() {
           </Tabs>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {items.map((b) => (
-            <Card
-              key={b.id}
-              className="group cursor-pointer overflow-hidden p-0 transition-all hover:-translate-y-0.5 hover:shadow-md"
-              onClick={() => {
-                setSelected(b);
-                setOpen(true);
-              }}
-            >
-              <div className="relative h-32 overflow-hidden bg-muted">
-                <img
-                  src={b.creativePhoto}
-                  alt={b.client ?? "Vacant"}
-                  className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                />
-                <div className="absolute left-2 top-2">
-                  <StatusBadge status={b.status} className="bg-white/90 backdrop-blur" />
-                </div>
-                <div className="absolute right-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                  {b.code}
-                </div>
-              </div>
-              <CardContent className="space-y-2 p-3">
-                <div>
-                  <div className="truncate text-sm font-semibold">{b.client ?? "Wolny nośnik"}</div>
-                  <div className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-                    <MapPin className="h-3 w-3 shrink-0" /> {b.city} · {b.address}
+        {!ready && !demo ? (
+          <div className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground">
+            <LoaderCircle className="h-4 w-4 animate-spin" />
+            Ładowanie portfela…
+          </div>
+        ) : items.length === 0 ? (
+          <div className="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
+            <span>Brak nośników dla wybranych filtrów.</span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {items.map((b) => (
+              <Card
+                key={b.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`Pokaż szczegóły: ${b.code}`}
+                className="group cursor-pointer overflow-hidden p-0 transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => {
+                  setSelected(b);
+                  setOpen(true);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setSelected(b);
+                    setOpen(true);
+                  }
+                }}
+              >
+                <div className="relative h-32 overflow-hidden bg-muted">
+                  <InventoryImage billboard={b} />
+                  <div className="absolute left-2 top-2">
+                    <StatusBadge status={b.status} className="bg-white/90 backdrop-blur" />
+                  </div>
+                  <div className="absolute right-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                    {b.code}
                   </div>
                 </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="rounded-md bg-muted px-1.5 py-0.5 font-medium">{b.type}</span>
-                  <span className="text-muted-foreground">{b.size}</span>
-                </div>
-                <div className="flex items-center justify-between border-t pt-2">
-                  <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                    <Eye className="h-3 w-3" /> {(b.dailyImpressions / 1000).toFixed(0)}k/dzień
+                <CardContent className="space-y-2 p-3">
+                  <div>
+                    <div className="truncate text-sm font-semibold">
+                      {b.client ?? "Wolny nośnik"}
+                    </div>
+                    <div className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+                      <MapPin className="h-3 w-3 shrink-0" /> {b.city} · {b.address}
+                    </div>
                   </div>
-                  <div className="text-sm font-semibold tabular-nums">
-                    {formatPLN(b.monthlyPrice)}
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="rounded-md bg-muted px-1.5 py-0.5 font-medium">{b.type}</span>
+                    <span className="text-muted-foreground">{b.size}</span>
                   </div>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+                  <div className="flex items-center justify-between border-t pt-2">
+                    <div className="text-sm font-semibold tabular-nums">
+                      {b.monthlyPriceKnown === false
+                        ? "Cena niedostępna"
+                        : formatPLN(b.monthlyPrice)}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
 
       <BillboardDetailPanel billboard={selected} open={open} onOpenChange={setOpen} />

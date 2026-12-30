@@ -9,9 +9,10 @@ export interface Billboard {
   address: string;
   lat: number;
   lng: number;
-  type: "Backlight" | "LED" | "Frontlight" | "Citylight";
+  type: "Backlight" | "LED" | "Frontlight" | "Citylight" | "—";
   size: string; // 12x4 m
   monthlyPrice: number; // PLN
+  monthlyPriceKnown?: boolean;
   status: ContractStatus;
   client?: string;
   clientLogo?: string;
@@ -20,7 +21,7 @@ export interface Billboard {
   /** True when backend stored a placeholder end date (no real expiry in import). */
   expiryUnknown?: boolean;
   creativePhoto: string; // URL
-  dailyImpressions: number;
+  dailyImpressions?: number;
 }
 
 const photo = (seed: string) =>

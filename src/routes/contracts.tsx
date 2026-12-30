@@ -42,6 +42,7 @@ import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import {
   billingMonthsCount,
   buildPaymentSchedule,
+  contractStatusFromBackend,
   estimatedPeriodValue,
   formatDurationPl,
 } from "@/lib/contract-utils";
@@ -148,20 +149,6 @@ const API_BASE_URL =
   (import.meta.env.VITE_BACKEND_URL as string | undefined)?.replace(/\/$/, "") ||
   "http://localhost:8000";
 const GLOBAL_SEARCH_KEY = "bbhub:global-search-value";
-
-function statusFromBackend(
-  contractStatus: string,
-  expiryDate: string,
-  expiryUnknown?: boolean,
-): ContractRow["status"] {
-  if (contractStatus === "terminated") return "vacant";
-  if (contractStatus === "expired") return "critical";
-  if (expiryUnknown) return "active";
-  const d = Math.ceil((new Date(expiryDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-  if (d <= 30) return "critical";
-  if (d <= 60) return "expiring_soon";
-  return "active";
-}
 
 function rowMatchesQuery(row: ContractRow, ql: string): boolean {
   if (!ql) return true;
@@ -473,7 +460,11 @@ function ContractsPage() {
         gpsCoordinatesRaw: item.gps_coordinates_raw?.trim() || null,
         size: item.surface_size?.trim() || "—",
         monthlyPrice: monthly(item),
-        status: statusFromBackend(item.contract_status, item.expiry_date, item.expiry_unknown),
+        status: contractStatusFromBackend(
+          item.contract_status,
+          item.expiry_date,
+          item.expiry_unknown,
+        ),
         contractStart: item.start_date,
         contractEnd: item.expiry_date,
         expiryUnknown: Boolean(item.expiry_unknown),

@@ -7,6 +7,26 @@ export type PaymentMonth = {
   amount: number;
 };
 
+export type ContractInventoryStatus = "active" | "expiring_soon" | "critical" | "vacant";
+
+export function contractStatusFromBackend(
+  contractStatus: string,
+  expiryDate: string | null | undefined,
+  expiryUnknown?: boolean,
+): ContractInventoryStatus {
+  if (contractStatus === "terminated") return "vacant";
+  if (contractStatus === "expired") return "critical";
+  if (expiryUnknown || !expiryDate) return "active";
+
+  const expiry = new Date(expiryDate);
+  if (Number.isNaN(expiry.getTime())) return "active";
+
+  const days = Math.ceil((expiry.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  if (days <= 30) return "critical";
+  if (days <= 60) return "expiring_soon";
+  return "active";
+}
+
 /** Inclusive calendar months between contract start and expiry (same rules as payment grid). */
 export function billingMonthsCount(startIso: string | null | undefined, endIso: string): number {
   if (!startIso) return 0;
