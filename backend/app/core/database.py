@@ -12,6 +12,8 @@ AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=As
 
 _CONTRACT_ALTER_COLUMNS: tuple[tuple[str, str], ...] = (
     ("surface_size", "VARCHAR(120)"),
+    ("service_provider", "TEXT"),
+    ("service_date_text", "TEXT"),
     ("contact_person", "VARCHAR(255)"),
     ("contact_phone", "VARCHAR(64)"),
     ("contact_email", "VARCHAR(255)"),

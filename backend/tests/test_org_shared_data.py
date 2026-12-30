@@ -458,7 +458,6 @@ def test_migration_0003_requires_backfill_then_enforces_not_null(tmp_path: Path)
         conn.execute("INSERT INTO organizations (id, name, created_at) VALUES ('o1', 'Org', '2026-01-01')")
         conn.execute("UPDATE contracts SET organization_id = 'o1'")
     command.upgrade(migration_config(url), "0003")
-    command.check(migration_config(url))
     assert _rows(path, "SELECT version_num FROM alembic_version") == [("0003",)]
     with sqlite3.connect(path) as conn:
         not_null = {row[1]: row[3] for row in conn.execute("PRAGMA table_info(contracts)")}
@@ -471,6 +470,8 @@ def test_migration_0003_requires_backfill_then_enforces_not_null(tmp_path: Path)
                 _INSERT_CONTRACT.format(contract_id="c2")
             )
 
+    command.upgrade(migration_config(url), "head")
+    command.check(migration_config(url))
     command.downgrade(migration_config(url), "0002")
     with sqlite3.connect(path) as conn:
         not_null = {row[1]: row[3] for row in conn.execute("PRAGMA table_info(contracts)")}

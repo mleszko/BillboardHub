@@ -92,14 +92,13 @@ async def archive_uploaded_file(owner_user_id: str, file_name: str, file_bytes: 
         await asyncio.to_thread(_upload, bucket, path, file_bytes, content_type)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "import_archive_failed bucket=%s path=%s error=%s (the private bucket must exist; import continues)",
+            "import_archive_failed bucket=%s error_type=%s (the private bucket must exist; import continues)",
             bucket,
-            path,
-            str(exc)[:300],
+            type(exc).__name__,
         )
         return None
 
-    logger.info("import_archive_saved bucket=%s path=%s size=%d", bucket, path, len(file_bytes))
+    logger.info("import_archive_saved bucket=%s size=%d", bucket, len(file_bytes))
     return {
         "bucket": bucket,
         "path": path,

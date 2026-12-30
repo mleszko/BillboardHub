@@ -69,7 +69,8 @@ Ograniczenia:
   ale podgląd w poczcie lub na telefonie może pokazać puste komórki.
 - Komentarze wątkowe zostają zwykłymi komentarzami. Wykresy, obrazy i slicery mogą nie przenieść się 1:1.
   Skrypt wypisuje to w `BH info` (wiersz „Uwaga”) i na stderr. Oryginał jest w ZIP-ie z backupu.
-- Umowy usunięte w aplikacji po imporcie nie są oznaczone, bo import nie zapisuje powiązania wiersz → umowa.
+- Umowy usunięte w aplikacji po imporcie nie są oznaczone w eksporcie; starsze importy mogą nie mieć
+  powiązania wiersz → umowa.
 - Kolumny niestandardowe dodane w aplikacji i miesięczne kolumny płatności nie są przechowywane w tabeli umów, więc nie trafiają do arkuszy BH.
 
 ## 2. Kwartalny pełny backup ZIP

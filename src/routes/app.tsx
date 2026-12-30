@@ -81,6 +81,8 @@ type ContractItem = {
   expiry_unknown?: boolean;
   contract_status: string;
   monthly_rent_net: number | null;
+  service_provider?: string | null;
+  service_date_text?: string | null;
 };
 
 type ContractsResponse = {
@@ -96,6 +98,8 @@ type DashboardRow = {
   expiryDate: string;
   expiryUnknown: boolean;
   monthlyRentNet: number;
+  serviceProvider: string | null;
+  serviceDateText: string | null;
   badgeStatus: "active" | "expiring_soon" | "critical" | "vacant";
 };
 
@@ -241,6 +245,8 @@ function AppPage() {
           expiryDate: b.contractEnd || new Date().toISOString(),
           expiryUnknown: Boolean(b.expiryUnknown),
           monthlyRentNet: b.monthlyPrice || 0,
+          serviceProvider: null,
+          serviceDateText: null,
           badgeStatus: b.status,
         }));
     }
@@ -253,6 +259,8 @@ function AppPage() {
       expiryDate: c.expiry_date,
       expiryUnknown: Boolean(c.expiry_unknown),
       monthlyRentNet: c.monthly_rent_net || 0,
+      serviceProvider: c.service_provider ?? null,
+      serviceDateText: c.service_date_text ?? null,
       badgeStatus: toStatusBadge(c.contract_status, c.expiry_date, c.expiry_unknown),
     }));
   }, [all, demo, demoBillboards]);
@@ -277,7 +285,9 @@ function AppPage() {
           b.advertiserName.toLowerCase().includes(ql) ||
           b.reference.toLowerCase().includes(ql) ||
           (b.city || "").toLowerCase().includes(ql) ||
-          (b.locationAddress || "").toLowerCase().includes(ql)
+          (b.locationAddress || "").toLowerCase().includes(ql) ||
+          (b.serviceProvider || "").toLowerCase().includes(ql) ||
+          (b.serviceDateText || "").toLowerCase().includes(ql)
         );
       });
 
@@ -617,6 +627,16 @@ function AppPage() {
                           {formatPLN(b.monthlyRentNet || 0)}
                         </span>
                       </div>
+                      <div className="mt-2 space-y-1 text-xs">
+                        <div>
+                          Firma przeklejająca:{" "}
+                          <span className="whitespace-pre-wrap">{b.serviceProvider || "—"}</span>
+                        </div>
+                        <div>
+                          Data przeklejenia:{" "}
+                          <span className="whitespace-pre-wrap">{b.serviceDateText || "—"}</span>
+                        </div>
+                      </div>
                       {(demo ? b.id.startsWith("local-") : canWrite) && (
                         <div className="mt-2 flex justify-end">
                           <Button
@@ -638,7 +658,7 @@ function AppPage() {
             </div>
 
             {/* Desktop table */}
-            <div className="hidden overflow-hidden rounded-lg border md:block">
+            <div className="hidden overflow-x-auto rounded-lg border md:block">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b bg-muted/30 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -676,6 +696,8 @@ function AppPage() {
                       />
                     </th>
                     <th className="px-4 py-3 w-32">Status</th>
+                    <th className="px-4 py-3">Firma przeklejająca</th>
+                    <th className="px-4 py-3">Data przeklejenia</th>
                     <th className="px-4 py-3 w-28 text-right">Akcje</th>
                   </tr>
                 </thead>
@@ -718,6 +740,12 @@ function AppPage() {
                         </td>
                         <td className="px-4 py-3">
                           <StatusBadge status={b.badgeStatus} />
+                        </td>
+                        <td className="whitespace-pre-wrap px-4 py-3">
+                          {b.serviceProvider || "—"}
+                        </td>
+                        <td className="whitespace-pre-wrap px-4 py-3">
+                          {b.serviceDateText || "—"}
                         </td>
                         <td className="px-4 py-3 text-right">
                           {(demo ? b.id.startsWith("local-") : canWrite) && (
