@@ -14,7 +14,9 @@ from app.core.membership import MembershipContext, get_current_membership, requi
 from app.models.models import Contract, ContractCustomColumn, ContractCustomValue, ContractStatus
 from app.schemas.contracts_write import ContractCreateBody, ContractUpdateBody
 from app.schemas.imports import ContractCustomColumnItem, ContractCustomValueItem, ContractsListResponse
+from app.schemas.location_assessment import LocationAssessmentConsent, LocationAssessmentResponse
 from app.services.import_processor import _coerce_billboard_type
+from app.services.location_assessment import assessment_response, generate_assessment, get_assessment
 
 router = APIRouter(prefix="/contracts", tags=["contracts"])
 
@@ -52,6 +54,7 @@ def _contract_to_dict(
         "expiry_unknown": contract.expiry_date == PLACEHOLDER_CONTRACT_EXPIRY,
         "contract_status": contract.contract_status.value,
         "monthly_rent_net": _decimal_to_float(contract.monthly_rent_net),
+        "currency": contract.currency,
         "total_contract_value_net": _decimal_to_float(contract.total_contract_value_net),
         "contact_person": contract.contact_person,
         "contact_phone": contract.contact_phone,
@@ -127,6 +130,27 @@ async def _get_org_contract(db: AsyncSession, membership: MembershipContext, con
     if contract is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contract not found.")
     return contract
+
+
+@router.get("/{contract_id}/location-assessment", response_model=LocationAssessmentResponse)
+async def read_location_assessment(
+    contract_id: str,
+    membership: MembershipContext = Depends(get_current_membership),
+    db: AsyncSession = Depends(get_db),
+) -> LocationAssessmentResponse:
+    contract = await _get_org_contract(db, membership, contract_id)
+    return assessment_response(contract, await get_assessment(db, contract))
+
+
+@router.post("/{contract_id}/location-assessment", response_model=LocationAssessmentResponse)
+async def create_location_assessment(
+    contract_id: str,
+    body: LocationAssessmentConsent,
+    membership: MembershipContext = Depends(require_writer),
+    db: AsyncSession = Depends(get_db),
+) -> LocationAssessmentResponse:
+    contract = await _get_org_contract(db, membership, contract_id)
+    return await generate_assessment(db, contract)
 
 
 @router.get("", response_model=ContractsListResponse)

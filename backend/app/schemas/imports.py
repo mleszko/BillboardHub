@@ -166,6 +166,7 @@ class ImportExecuteBatchResponse(BaseModel):
 
 
 class ContractsListItem(BaseModel):
+    currency: str = "PLN"
     id: str
     contract_number: str | None
     billboard_code: str | None = None
