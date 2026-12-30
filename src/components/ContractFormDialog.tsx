@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -385,8 +385,12 @@ export function ContractFormDialog({
   const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
   const [selectedPhotoPreviewUrl, setSelectedPhotoPreviewUrl] = useState<string | null>(null);
   const [removePhoto, setRemovePhoto] = useState(false);
+  const saveSession = useRef({ active: false, busy: false, created: false, id: "" });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const session = { active: open, busy: false, created: false, id: "" };
+    saveSession.current = session;
+    setBusy(false);
     if (!open) return;
     setError(null);
     setSelectedPhotoFile(null);
@@ -402,7 +406,15 @@ export function ContractFormDialog({
     } else {
       setForm(emptyContractForm());
     }
-  }, [open, mode, initial]);
+    return () => {
+      session.active = false;
+    };
+  }, [open, mode, initial, demo, apiBaseUrl]);
+
+  const changeOpen = (nextOpen: boolean) => {
+    if (!nextOpen) saveSession.current.active = false;
+    onOpenChange(nextOpen);
+  };
 
   useEffect(() => {
     return () => {
@@ -413,6 +425,14 @@ export function ContractFormDialog({
   }, [selectedPhotoPreviewUrl]);
 
   const submit = async () => {
+    const session = saveSession.current;
+    if (!session.active || session.busy) return;
+    if (session.created && !session.id) {
+      setError(
+        "Umowa została utworzona, ale odpowiedź nie zawiera poprawnego ID. Sprawdź listę umów i otwórz ją do edycji; nie ponawiaj dodawania.",
+      );
+      return;
+    }
     if (!form.advertiser_name.trim()) {
       setError("Podaj nazwę klienta (reklamodawcy).");
       return;
@@ -421,8 +441,10 @@ export function ContractFormDialog({
       setError("Podaj datę wygaśnięcia lub zaznacz „Nie znam daty końca”.");
       return;
     }
+    session.busy = true;
     setBusy(true);
     setError(null);
+    let dataSaved = false;
     try {
       if (demo) {
         const row = formToBillboard(form);
@@ -432,8 +454,7 @@ export function ContractFormDialog({
           appendImported([row]);
         }
         onSaved();
-        onOpenChange(false);
-        setBusy(false);
+        changeOpen(false);
         return;
       }
 
@@ -441,42 +462,55 @@ export function ContractFormDialog({
         "Content-Type": "application/json",
         ...(await getBackendAuthHeaders()),
       };
-      let contractId = form.id ?? "";
+      if (!session.active) return;
+      let contractId = session.id || form.id || "";
       if (removePhoto && !contractId) {
         throw new Error("Nie można usunąć zdjęcia przed utworzeniem umowy.");
       }
-      if (mode === "create") {
+      if (mode === "create" && !session.created) {
         const res = await fetch(`${apiBaseUrl}/contracts`, {
           method: "POST",
           headers,
           body: JSON.stringify(buildApiCreatePayload(form)),
         });
+        if (!session.active) return;
         if (!res.ok) {
           const t = await res.text();
           throw new Error(t || "Nie udało się utworzyć kontraktu.");
         }
-        const body = (await res.json()) as { id?: string };
-        contractId = body.id || "";
-      } else if (mode === "edit" && form.id) {
+        session.created = true;
+        const body = (await res.json()) as { id?: unknown } | null;
+        if (!session.active) return;
+        contractId = typeof body?.id === "string" ? body.id.trim() : "";
+        session.id = contractId;
+        if (!contractId) throw new Error("Brak ID utworzonej umowy.");
+        dataSaved = true;
+      } else if (contractId) {
         const patchBody = buildApiPatchPayload(form);
-        const res = await fetch(`${apiBaseUrl}/contracts/${form.id}`, {
+        const res = await fetch(`${apiBaseUrl}/contracts/${contractId}`, {
           method: "PATCH",
           headers,
           body: JSON.stringify(patchBody),
         });
+        if (!session.active) return;
         if (!res.ok) {
           const t = await res.text();
           throw new Error(t || "Nie udało się zapisać zmian.");
         }
         const body = (await res.json()) as { id?: string };
-        contractId = body.id || form.id;
+        if (!session.active) return;
+        contractId = body.id || contractId;
+        dataSaved = true;
       }
 
       if (removePhoto && contractId) {
+        const photoHeaders = await getBackendAuthHeaders();
+        if (!session.active) return;
         const res = await fetch(`${apiBaseUrl}/contracts/${contractId}/photo`, {
           method: "DELETE",
-          headers: await getBackendAuthHeaders(),
+          headers: photoHeaders,
         });
+        if (!session.active) return;
         if (!res.ok) {
           const t = await res.text();
           throw new Error(t || "Nie udało się usunąć zdjęcia.");
@@ -492,32 +526,49 @@ export function ContractFormDialog({
           MAX_PHOTO_BYTES,
           MAX_PHOTO_DIMENSION_PX,
         );
+        if (!session.active) return;
         const finalDims = await readImageDimensions(optimizedFile);
+        if (!session.active) return;
         const data = new FormData();
         data.append("photo", optimizedFile);
         data.append("width", String(finalDims.width || width));
         data.append("height", String(finalDims.height || height));
+        const photoHeaders = await getBackendAuthHeaders();
+        if (!session.active) return;
         const res = await fetch(`${apiBaseUrl}/contracts/${contractId}/photo`, {
           method: "POST",
-          headers: await getBackendAuthHeaders(),
+          headers: photoHeaders,
           body: data,
         });
+        if (!session.active) return;
         if (!res.ok) {
           const t = await res.text();
           throw new Error(t || "Nie udało się wgrać zdjęcia.");
         }
       }
+      if (!session.active) return;
       onSaved();
-      onOpenChange(false);
+      changeOpen(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Błąd zapisu.");
+      if (!session.active) return;
+      const message = e instanceof Error ? e.message : "Błąd zapisu.";
+      setError(
+        session.created && !session.id
+          ? "Umowa została utworzona, ale nie udało się odczytać jej ID. Sprawdź listę umów i otwórz ją do edycji; nie ponawiaj dodawania."
+          : dataSaved
+            ? `Dane umowy zostały zapisane, ale nie udało się zapisać zdjęcia. ${message} Możesz spróbować ponownie — bez tworzenia drugiej umowy.`
+            : session.created
+              ? `Umowa została wcześniej utworzona, ale nie udało się zapisać zmian. ${selectedPhotoFile ? "Zdjęcie nie zostało przesłane. " : ""}${message}`
+              : message,
+      );
     } finally {
-      setBusy(false);
+      session.busy = false;
+      if (session.active) setBusy(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{mode === "create" ? "Nowy billboard / umowa" : "Edytuj umowę"}</DialogTitle>
@@ -790,7 +841,7 @@ export function ContractFormDialog({
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => changeOpen(false)}>
             Anuluj
           </Button>
           <Button type="button" onClick={() => void submit()} disabled={busy}>
