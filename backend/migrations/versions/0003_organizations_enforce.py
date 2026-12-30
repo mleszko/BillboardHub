@@ -5,13 +5,10 @@ Revises: 0002
 Create Date: 2027-01-05 10:00:00.000000
 
 Contract step of expand/contract. Order (see DATABASE_SCHEMA.md 3.11 / backend/scripts/README.md):
-  1. backup, 2. `python -m scripts.backfill_organizations --apply`,
-  3. deploy the org-scoped backend (it always writes organization_id), 4. `alembic upgrade 0003`.
+  1. backup and expand to 0002, 2. apply the reviewed backfill with the same scope as its dry run,
+  3. deploy the org-scoped backend, 4. repeat the scoped backfill, 5. `alembic upgrade 0003`.
 Refuses to run while any tenant row still has organization_id IS NULL, instead of failing halfway
 with a constraint error. Not part of the startup ALTER path (`app.core.database.init_db`) on purpose.
-
-Note: the ORM models keep `nullable=True` (tests/scripts create schemas via create_all with
-legacy rows), so `alembic check` reports nullability drift on these 8 columns after this revision.
 """
 
 from __future__ import annotations
@@ -70,7 +67,7 @@ def upgrade() -> None:
             details = ', '.join(f'{name}={count}' for name, count in remaining.items())
             raise RuntimeError(
                 'Cannot enforce organization_id NOT NULL: rows without organization remain '
-                f'({details}). Run `python -m scripts.backfill_organizations --apply` first, '
+                f'({details}). Run `python -m scripts.backfill_organizations --apply` with the reviewed scope first, '
                 'then re-run `alembic upgrade 0003`.'
             )
     _set_nullable(False)

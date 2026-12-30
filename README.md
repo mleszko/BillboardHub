@@ -20,7 +20,7 @@ This repository currently contains:
 - **Auth**: Supabase Auth (email/password)
 - **AI**:
   - GPT-4o-powered Excel header mapping (with robust fallback heuristics)
-  - Hubert advisor for both Auth and Demo modes (domain-limited to billboard operations/ROI/location strategy)
+  - Hubert advisor for signed-in organization members (domain-limited to billboard operations/ROI/location strategy)
   - AI-powered custom contract columns (text/number outputs)
 
 ## Key Implemented Flows
@@ -46,12 +46,12 @@ Backend endpoints:
 - Frontend `/contracts` renders the operational contracts table
 - Contracts list includes dynamic AI custom columns and "Nowa kolumna AI" creation flow
 
-### 3) Hubert Advisor (Auth + Demo)
+### 3) Hubert Advisor (organization members)
 
 - `POST /hubert/ask`
 - domain constrained to billboard operations, ROI, pricing, and location strategy
 - Auth mode: practical advisory tone with contract-metric explanations and clarifying questions
-- Demo mode: gamified, encouraging tone
+- Conversations are private, contract context is organization-wide, and demo does not call Hubert.
 
 ### 4) Custom AI Columns
 
@@ -160,8 +160,10 @@ Copy from `backend/.env.example` and configure:
    - anon key
    - JWT secret
    - Postgres connection string
-4. Set row-level security policies based on `owner_user_id = auth.uid()` on production tables.
-5. Run migrations/schema setup (Alembic recommended next step; current backend auto-creates tables for local dev).
+4. Use separate database and Auth projects for DEV and PROD. Check each frontend's `VITE_BACKEND_URL`.
+5. Run Alembic before starting PostgreSQL-backed services. For existing data, follow the
+   [organization release checklist](backend/scripts/README.md#4-organizacje-dodanie-użytkownika-i-kolejność-wdrożenia).
+   RLS blocks direct browser access; FastAPI checks membership and roles. Only SQLite auto-creates tables.
 
 ### Access / accounts
 
@@ -170,6 +172,8 @@ Access is invite-only. The frontend has no self-registration; accounts are creat
 **Authentication → Sign In / Providers → "Allow new users to sign up"** — hiding the UI alone is not a
 security boundary. The public demo runs purely on mock data and never calls the backend (Hubert and
 Excel import are available only after login).
+The Supabase invitation does not itself grant portfolio access. Use `scripts.add_org_member` for the
+organization and role. Keep email verification enabled.
 
 ## Railway (FastAPI backend)
 

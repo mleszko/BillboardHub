@@ -4,10 +4,8 @@ Revision ID: 0002
 Revises: 0001
 Create Date: 2026-12-29 18:37:24.759215
 
-Expand-only (no data change, everything nullable). Idempotent on purpose: app startup
-(`app.core.database.init_db`) creates the same tables/columns/indexes/FKs with the same names, so
-this revision must also succeed on a DB where startup already ran. Data is filled by
-`python -m scripts.backfill_organizations --apply`.
+Expand-only (no data change, nullable tenant keys). Also works on databases initialized by
+create_all. PostgreSQL access to app data goes through FastAPI, not the public Data API.
 """
 
 from __future__ import annotations
@@ -33,6 +31,8 @@ TENANT_TABLES = (
     'hubert_conversations',
     'hubert_messages',
 )
+
+_NO_ARCHIVE = "organization_id <> '00000000-0000-0000-0000-000000000000'"
 
 
 def _role_type(table_name: str) -> sa.Enum:
@@ -73,6 +73,7 @@ def upgrade() -> None:
         sa.Column('accepted_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('created_by_user_id', sa.String(length=64), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(_NO_ARCHIVE, name='ck_organization_invites_no_archive'),
         sa.ForeignKeyConstraint(['organization_id'], ['organizations.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id')
         )
@@ -87,11 +88,21 @@ def upgrade() -> None:
         sa.Column('user_id', sa.String(length=64), nullable=False),
         sa.Column('role', _role_type('organization_members'), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(_NO_ARCHIVE, name='ck_organization_members_no_archive'),
         sa.ForeignKeyConstraint(['organization_id'], ['organizations.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
         sa.UniqueConstraint('user_id', name='uq_organization_members_user_id')
         )
         op.create_index('ix_organization_members_organization_id', 'organization_members', ['organization_id'], unique=False)
+
+    if op.get_bind().dialect.name == 'postgresql':
+        for table in ('organization_members', 'organization_invites'):
+            name = f'ck_{table}_no_archive'
+            if insp and _has_table(insp, table) and name not in {c['name'] for c in insp.get_check_constraints(table)}:
+                op.create_check_constraint(name, table, _NO_ARCHIVE)
+        protected = (*TENANT_TABLES, 'profiles', 'organizations', 'organization_members', 'organization_invites')
+        for table in (*protected, 'alembic_version'):
+            op.execute(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
 
     for table_name in TENANT_TABLES:
         columns = {c['name'] for c in insp.get_columns(table_name)} if insp else set()

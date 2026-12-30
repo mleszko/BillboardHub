@@ -2,24 +2,24 @@
 
 Usage (from backend/):
     python -m scripts.backfill_organizations                       # dry run: print the plan only
-    python -m scripts.backfill_organizations --apply
-    python -m scripts.backfill_organizations --org-name "Rutkowski Development" \
-        --admin-email szef@firma.pl --apply                         # everyone into one organization
+    python -m scripts.backfill_organizations --org-name "Company" --keep-user-id <uuid>
 
 Grouping:
     default     users are grouped by profiles.company_name (trimmed, case/whitespace-insensitive);
                 users without company_name get a personal organization named after their e-mail
                 (same isolation as today's owner_user_id scoping).
     --org-name  all profiles go into one organization with that name.
+    --keep-user-id with --org-name: migrate only this profile as admin and archive all other
+                owners' data without granting them membership. For the initial cutover only.
 
 Roles: a user who already has a membership keeps it. In an organization without an admin the oldest
 new member (profiles.created_at) becomes admin, the rest `member`. --admin-email makes that user admin
 (promoting an existing membership if needed).
 
 Rows: every table with owner_user_id gets organization_id = the owner's organization where it is
-still NULL. Rows of owners without a profile/membership are left NULL and reported.
+still NULL. Outside --keep-user-id mode, rows without an owner profile/membership stay NULL.
 Everything runs in one transaction; a dry run (or any error) rolls it back. Exit code 1 = error.
-Requires the 0002 schema (app startup or `alembic upgrade head`).
+Requires the 0002 schema (`alembic upgrade 0002`).
 """
 
 from __future__ import annotations
@@ -29,15 +29,25 @@ import asyncio
 import sys
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, inspect, select, update
+from sqlalchemy import case, func, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import get_settings
 from app.core.database import ORGANIZATION_SCOPED_TABLES
-from app.models import Base, Organization, OrganizationMember, OrgRole, Profile
+from app.models import (
+    ARCHIVE_ORGANIZATION_ID,
+    Base,
+    Organization,
+    OrganizationInvite,
+    OrganizationMember,
+    OrgRole,
+    Profile,
+)
 
 # Import registers all tables on Base.metadata.
 import app.models.models  # noqa: F401
+
+_ARCHIVE_NAME = "Legacy archive (no access)"
 
 
 def normalize_name(value: str | None) -> str:
@@ -53,6 +63,7 @@ class BackfillReport:
     members_added: int = 0
     members_promoted: int = 0
     rows_updated: dict[str, int] = field(default_factory=dict)
+    rows_archived: dict[str, int] = field(default_factory=dict)
     rows_without_org: dict[str, int] = field(default_factory=dict)
 
 
@@ -128,15 +139,46 @@ async def _resolve_organization(
     return organization
 
 
-async def _backfill(db: AsyncSession, org_name: str | None, admin_email: str | None) -> BackfillReport:
+async def _backfill(
+    db: AsyncSession, org_name: str | None, admin_email: str | None, keep_user_id: str | None
+) -> BackfillReport:
     report = BackfillReport()
     profiles = list(
         (await db.execute(select(Profile).order_by(Profile.created_at, Profile.user_id))).scalars()
     )
     memberships = {m.user_id: m for m in (await db.execute(select(OrganizationMember))).scalars()}
     organizations = list((await db.execute(select(Organization))).scalars())
+    archive = next((org for org in organizations if org.id == ARCHIVE_ORGANIZATION_ID), None)
 
     admin_user_id: str | None = None
+    if keep_user_id is not None:
+        if not normalize_name(org_name) or normalize_name(org_name) == normalize_name(_ARCHIVE_NAME) or admin_email:
+            report.errors.append("--keep-user-id requires a customer --org-name and cannot use --admin-email")
+            return report
+        profiles = [p for p in profiles if p.user_id == keep_user_id]
+        if not keep_user_id.strip() or not profiles:
+            report.errors.append("--keep-user-id does not match a profile")
+            return report
+        invite = await db.scalar(select(OrganizationInvite.id).limit(1))
+        if set(memberships) - {keep_user_id} or invite is not None:
+            report.errors.append("Initial cutover refused: other memberships or invitations exist")
+            return report
+        if archive is not None and archive.name != _ARCHIVE_NAME:
+            report.errors.append("Initial cutover refused: reserved archive ID already in use")
+            return report
+        if any(normalize_name(o.name) != normalize_name(org_name) for o in organizations if o is not archive):
+            report.errors.append("Initial cutover refused: a different organization exists")
+            return report
+        if archive is None:
+            archive = Organization(id=ARCHIVE_ORGANIZATION_ID, name=_ARCHIVE_NAME)
+            db.add(archive)
+            report.organizations_created += 1
+            report.actions.append("create sealed archive without members")
+        admin_user_id = keep_user_id
+    elif archive is not None:
+        report.errors.append("Archive exists: do not group all profiles; repeat with --keep-user-id")
+        return report
+
     if admin_email:
         matches = [p for p in profiles if normalize_name(p.email) == normalize_name(admin_email)]
         if len(matches) != 1:
@@ -147,7 +189,7 @@ async def _backfill(db: AsyncSession, org_name: str | None, admin_email: str | N
     for group in _group_profiles(profiles, org_name):
         organization = await _resolve_organization(db, group, memberships, organizations, report)
         if organization is None:
-            continue
+            return report
         has_admin = any(
             m.organization_id == organization.id and m.role == OrgRole.admin for m in memberships.values()
         )
@@ -164,7 +206,7 @@ async def _backfill(db: AsyncSession, org_name: str | None, admin_email: str | N
                 db.add(member)
                 memberships[profile.user_id] = member
                 report.members_added += 1
-                report.actions.append(f"add {profile.email} to {organization.name!r} as {role.value}")
+                report.actions.append(f"add member to {organization.name!r} as {role.value}")
             elif profile.user_id == admin_user_id and member.role != OrgRole.admin:
                 report.actions.append(f"promote {profile.email} in {organization.name!r} to admin")
                 member.role = OrgRole.admin
@@ -179,12 +221,26 @@ async def _backfill(db: AsyncSession, org_name: str | None, admin_email: str | N
 
     for table_name in ORGANIZATION_SCOPED_TABLES:
         table = Base.metadata.tables[table_name]
+        # Assigning a tenant must not mark a contract as edited since the last Excel import.
+        assign = update(table).where(table.c.organization_id.is_(None))
+        if "updated_at" in table.c:
+            assign = assign.values(updated_at=table.c.updated_at)
+        if keep_user_id is not None:
+            target = case(
+                (table.c.owner_user_id == keep_user_id, memberships[keep_user_id].organization_id),
+                else_=ARCHIVE_ORGANIZATION_ID,
+            )
+            if await db.scalar(select(table.c.id).where(table.c.organization_id != target).limit(1)) is not None:
+                report.errors.append(f"{table_name}: existing assignments conflict with --keep-user-id")
+                return report
+            archived = await db.execute(
+                assign.where(table.c.owner_user_id != keep_user_id).values(organization_id=ARCHIVE_ORGANIZATION_ID)
+            )
+            report.rows_archived[table_name] = archived.rowcount or 0
         updated = 0
         for org_id, user_ids in users_by_org.items():
             result = await db.execute(
-                update(table)
-                .where(table.c.owner_user_id.in_(user_ids), table.c.organization_id.is_(None))
-                .values(organization_id=org_id)
+                assign.where(table.c.owner_user_id.in_(user_ids)).values(organization_id=org_id)
             )
             updated += result.rowcount or 0
         report.rows_updated[table_name] = updated
@@ -195,7 +251,12 @@ async def _backfill(db: AsyncSession, org_name: str | None, admin_email: str | N
 
 
 async def run_backfill(
-    database_url: str, *, org_name: str | None = None, admin_email: str | None = None, apply: bool = False
+    database_url: str,
+    *,
+    org_name: str | None = None,
+    admin_email: str | None = None,
+    keep_user_id: str | None = None,
+    apply: bool = False,
 ) -> BackfillReport:
     engine = create_async_engine(database_url, future=True)
     try:
@@ -203,10 +264,10 @@ async def run_backfill(
             ready = await _schema_ready(conn)
         if not ready:
             return BackfillReport(
-                errors=["organizations schema missing: start the app once or run `alembic upgrade head`"]
+                errors=["organizations schema missing: run `alembic upgrade 0002`"]
             )
         async with AsyncSession(engine, expire_on_commit=False) as db:
-            report = await _backfill(db, org_name, admin_email)
+            report = await _backfill(db, org_name, admin_email, keep_user_id)
             if apply and not report.errors:
                 await db.commit()
                 report.applied = True
@@ -228,7 +289,8 @@ def _print_report(report: BackfillReport) -> None:
     )
     for table_name, count in report.rows_updated.items():
         left = report.rows_without_org.get(table_name, 0)
-        print(f"  {table_name}: {count} rows -> organization_id, {left} rows still without organization")
+        archived = f"{report.rows_archived[table_name]} archived, " if table_name in report.rows_archived else ""
+        print(f"  {table_name}: {count} rows -> organization_id, {archived}{left} rows still without organization")
     for error in report.errors:
         print(f"ERROR: {error}", file=sys.stderr)
 
@@ -240,7 +302,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="report only (default)")
     mode.add_argument("--apply", action="store_true", help="write changes")
-    parser.add_argument("--org-name", help="put every profile into one organization with this name")
+    parser.add_argument("--org-name", help="target organization (all profiles unless --keep-user-id is set)")
+    parser.add_argument("--keep-user-id", help="only this user becomes admin; archive every other owner's data")
     parser.add_argument("--admin-email", help="make this user the organization admin")
     args = parser.parse_args(argv)
 
@@ -249,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
             get_settings().database_url,
             org_name=args.org_name,
             admin_email=args.admin_email,
+            keep_user_id=args.keep_user_id,
             apply=args.apply,
         )
     )

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
 
 _root = Path(__file__).resolve().parent
 _db_path = _root / "_pytest_billboardhub.sqlite"
@@ -19,6 +23,17 @@ os.environ["ALLOW_DEV_AUTH_HEADERS"] = "true"
 
 def pytest_sessionstart(session: object) -> None:
     _db_path.unlink(missing_ok=True)
+
+
+def migration_config(url: str) -> Config:
+    cfg = Config(str(_root.parent / "alembic.ini"))
+    cfg.cmd_opts = argparse.Namespace(x=[f"dburl={url}"])
+    return cfg
+
+
+def create_expand_schema(url: str) -> None:
+    """The pre-cutover schema still accepts rows without an organization."""
+    command.upgrade(migration_config(url), "0002")
 
 
 def set_membership(

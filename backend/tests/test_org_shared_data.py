@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import sqlite3
 import uuid
@@ -11,7 +10,6 @@ from pathlib import Path
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -19,9 +17,7 @@ from sqlalchemy.orm import Session
 from app.main import app
 from app.models import Organization, OrganizationInvite, OrganizationMember, OrgRole, Profile
 from scripts import add_org_member
-from tests.conftest import _db_path, set_membership
-
-_BACKEND = Path(__file__).resolve().parents[1]
+from tests.conftest import _db_path, create_expand_schema, migration_config, set_membership
 
 
 def _headers(user_id: str, email: str | None = None) -> dict[str, str]:
@@ -438,12 +434,6 @@ def test_add_org_member_script_dry_run_then_apply(tmp_path: Path) -> None:
     assert missing.errors
 
 
-def _alembic(url: str, *args: str) -> None:
-    cfg = Config(str(_BACKEND / "alembic.ini"))
-    cfg.cmd_opts = argparse.Namespace(x=[f"dburl={url}"])
-    getattr(command, args[0])(cfg, *args[1:])
-
-
 _INSERT_CONTRACT = (
     "INSERT INTO contracts (id, owner_user_id, advertiser_name, billboard_type, contract_status, expiry_date, "
     "currency, created_at, updated_at) VALUES ('{contract_id}', 'u1', 'A', 'other', 'draft', '2030-01-01', "
@@ -454,20 +444,21 @@ _INSERT_CONTRACT = (
 def test_migration_0003_requires_backfill_then_enforces_not_null(tmp_path: Path) -> None:
     path = tmp_path / "migrate.sqlite"
     url = f"sqlite+aiosqlite:///{path}"
-    _alembic(url, "upgrade", "0002")
+    create_expand_schema(url)
     with sqlite3.connect(path) as conn:
         conn.execute(
             _INSERT_CONTRACT.format(contract_id="c1")
         )
 
     with pytest.raises(RuntimeError, match=r"contracts=1.*backfill_organizations --apply"):
-        _alembic(url, "upgrade", "0003")
+        command.upgrade(migration_config(url), "0003")
     assert _rows(path, "SELECT version_num FROM alembic_version") == [("0002",)]
 
     with sqlite3.connect(path) as conn:
         conn.execute("INSERT INTO organizations (id, name, created_at) VALUES ('o1', 'Org', '2026-01-01')")
         conn.execute("UPDATE contracts SET organization_id = 'o1'")
-    _alembic(url, "upgrade", "0003")
+    command.upgrade(migration_config(url), "0003")
+    command.check(migration_config(url))
     assert _rows(path, "SELECT version_num FROM alembic_version") == [("0003",)]
     with sqlite3.connect(path) as conn:
         not_null = {row[1]: row[3] for row in conn.execute("PRAGMA table_info(contracts)")}
@@ -480,7 +471,7 @@ def test_migration_0003_requires_backfill_then_enforces_not_null(tmp_path: Path)
                 _INSERT_CONTRACT.format(contract_id="c2")
             )
 
-    _alembic(url, "downgrade", "0002")
+    command.downgrade(migration_config(url), "0002")
     with sqlite3.connect(path) as conn:
         not_null = {row[1]: row[3] for row in conn.execute("PRAGMA table_info(contracts)")}
     assert not_null["organization_id"] == 0

@@ -21,7 +21,17 @@ Zapis jest „best effort”: jeśli się nie uda, import przebiega normalnie, a
 
 ## 1. Miesięczny eksport XLSX dla klienta
 
-Mapowanie `nazwa klienta -> lista owner_user_id` ustaw w zmiennej środowiskowej `BILLBOARDHUB_CLIENTS`
+Po migracji używaj identyfikatora firmy z `GET /org/me` (`organization.id`, **nie** `user_id`):
+
+```bash
+python -m scripts.export_client_xlsx --org-id "$ORG_ID"
+```
+
+Umowy i ostatni zakończony import są wybierane wyłącznie z tej organizacji. Eksport wymaga
+co najmniej jednego członka. Nie można łączyć `--org-id` z `--owner-id` ani `--client`.
+`--month YYYY-MM` określa miesiąc w nazwie pliku, nie filtruje umów. `--name` nadpisuje nazwę firmy.
+
+**Tryb historyczny, przed migracją:** mapowanie `nazwa klienta -> lista owner_user_id` ustaw w zmiennej środowiskowej `BILLBOARDHUB_CLIENTS`
 (JSON) albo w pliku `scripts/clients.json`, który nie jest commitowany. Wzór znajdziesz w
 `scripts/clients.example.json`.
 
@@ -85,29 +95,40 @@ Lokalnie najprościej użyć zmiennych z Railway, bez kopiowania sekretów (maj�
 railway run --service "assignments-solution PROD" --environment production -- .venv/bin/python -m scripts.backup_full_zip
 ```
 
-Backup nie obejmuje schematu `auth` Supabase (kont użytkowników). Supabase obsługuje go własnymi backupami.
+JSON/CSV nie obejmują schematu `auth` ani definicji tabel. Przed migracją oprócz plików Storage
+zrób osobny zrzut PostgreSQL (`pg_dump -Fc`), sprawdź jego odczyt i odtworzenie poza produkcją.
+ZIP zawiera też dane archiwalne: przechowuj go prywatnie, nie wysyłaj go jako eksportu firmowego.
 
 ## 3. Organizacje: backfill (jednorazowo, potem w razie potrzeby)
 
 Ten skrypt **zapisuje** dane, ale tylko z `--apply`. Domyślnie robi dry run: wykonuje wszystko w transakcji,
 wypisuje plan i ją wycofuje. Można go uruchamiać wielokrotnie, bo istniejące członkostwa i ustawione `organization_id` zostają bez zmian.
 
+**Pierwsze wdrożenie dla jednego administratora**: podaj zweryfikowany UUID użytkownika
+Supabase Auth i nazwę firmy. Nie zapisuj identyfikatorów klienta ani sekretów w repozytorium.
+
 ```bash
-python -m scripts.backfill_organizations                                  # dry run
-python -m scripts.backfill_organizations --org-name "Rutkowski Development" --admin-email szef@firma.pl
-python -m scripts.backfill_organizations --org-name "Rutkowski Development" --admin-email szef@firma.pl --apply
+python -m scripts.backfill_organizations --org-name "$ORG_NAME" --keep-user-id "$KEEP_USER_ID" --dry-run
 ```
+
+`--keep-user-id` przenosi dane wybranego profilu do firmy, nadaje mu rolę `admin`, a dane
+wszystkich pozostałych właścicieli przypisuje do osobnego archiwum bez członków i zaproszeń.
+Nie kasuje ani nie wyłącza kont Supabase Auth. Raport pokazuje oddzielnie liczby wierszy dla
+firmy i archiwum. Ponowienie z tym samym zakresem nie duplikuje danych. Inne członkostwa,
+zaproszenia, błędny identyfikator lub sprzeczne przypisania blokują ten tryb. Nie używaj go
+po dodaniu pracowników. Po utworzeniu archiwum skrypt odmawia powrotu do grupowania profili.
+
+Inne tryby (nie stosować do powyższego wdrożenia):
 
 - Bez `--org-name` użytkownicy są grupowani po `profiles.company_name` (bez różnicy wielkości liter i spacji).
   Użytkownik bez nazwy firmy dostaje własną organizację nazwaną jego e-mailem.
-- Z `--org-name` wszystkie profile trafiają do jednej organizacji.
+- Z samym `--org-name` **wszystkie** profile trafiają do jednej organizacji. `--admin-email` nie ogranicza listy członków.
 - Adminem zostaje najstarszy nowy członek organizacji bez admina, albo osoba z `--admin-email` (istniejące członkostwo zostaje wtedy podniesione do admina).
 - Wiersze z `owner_user_id` członka dostają `organization_id`, ale tylko tam, gdzie jest `NULL`.
   Wiersze właścicieli bez profilu zostają puste i są liczone w raporcie („still without organization”).
 - Kod `1` oznacza błąd, np. nieznany `--admin-email`, konflikt organizacji albo brak schematu. Wtedy nic nie jest zapisywane.
 
-Wymaga schematu `0002`, czyli jednego startu aplikacji albo `alembic upgrade head` (zob. `DATABASE_SCHEMA.md`, sekcja 3.11).
-Przed `--apply` na produkcji zrób backup (`python -m scripts.backup_full_zip`).
+Wymaga schematu `0002`. Nie uruchamiaj `upgrade head` przed przypisaniem danych.
 
 ## 4. Organizacje: dodanie użytkownika i kolejność wdrożenia
 
@@ -127,16 +148,54 @@ python -m scripts.add_org_member --email anna@firma.pl --org-id <uuid> --role me
   je akceptuje i tworzy członkostwo z rolą z zaproszenia. Nie trzeba wysyłać linku ani tokenu.
 - Użytkownik może należeć tylko do jednej organizacji. Członkostwo w innej organizacji jest zgłaszane jako błąd (kod `1`).
 
-Kolejność wdrożenia współdzielenia danych (PR2):
+Skrypt nie tworzy konta w Supabase Auth i nie wysyła e-maila. Nowe konto zaproś też w panelu
+Supabase. Zaproszenia dla kolejnych pracowników twórz dopiero po zakończeniu migracji.
 
-1. Backup: `python -m scripts.backup_full_zip`.
-2. `python -m scripts.backfill_organizations --org-name "…" --admin-email … --apply` (sekcja 3).
-   Bez tego obecni użytkownicy po wdrożeniu dostaną 403.
-3. Wdrożenie backendu i frontendu. Od teraz każdy zapis ustawia `organization_id`.
-4. Ponownie `python -m scripts.backfill_organizations --org-name "…" --apply`. Uzupełnia wiersze zapisane
-   przez starą wersję między krokiem 2 a 3; dry run powinien pokazać 0 wierszy „still without organization”.
-5. `alembic upgrade 0003` (`organization_id NOT NULL`). Migracja przerywa się z jasnym komunikatem, jeśli zostały
-   wiersze bez organizacji. Nie jest wykonywana przy starcie aplikacji.
+### Kolejność pierwszego wdrożenia
+
+1. Sprawdź docelowy projekt, `DATABASE_URL`, `SUPABASE_URL` (lub `VITE_SUPABASE_URL`),
+   `VITE_BACKEND_URL` i wyłączone `ALLOW_DEV_AUTH_HEADERS`. **Nie uruchamiaj DEV na danych PROD**.
+   Wyłącz lub odseparuj stare usługi DEV przed zmianą schematu. Push na `main` może automatycznie
+   wdrożyć DEV, a na `prod` — PROD. Sprawdź, czy Railway i GitHub Actions nie wdrażają podwójnie.
+2. Po zgodzie na wdrożenie w Supabase wyłącz „Allow new users to sign up”, zostaw potwierdzanie e-maila.
+   Sprawdź wybrane konto administratora. Wstrzymaj zapisy ze wszystkich starych instancji,
+   zrób aktualny backup bazy i Storage (sekcja 2). Sprawdź istniejące polityki RLS.
+3. Z katalogu `backend/`, wyłącznie na **nieoznaczonej** bazie zgodnej z `0001`:
+
+   ```bash
+   alembic current
+   alembic stamp 0001
+   alembic upgrade 0002
+   alembic current
+   ```
+
+   Oczekiwane `0002`. Pustą bazę twórz przez `alembic upgrade head`, bez `stamp`.
+4. Ustaw `ORG_NAME` i `KEEP_USER_ID`. Wykonaj podgląd z sekcji 3. Porównaj liczby umów i importów
+   z danymi wybranego właściciela, sprawdź archiwum i brak wierszy bez organizacji. Po potwierdzeniu:
+
+   ```bash
+   python -m scripts.backfill_organizations --org-name "$ORG_NAME" --keep-user-id "$KEEP_USER_ID" --apply
+   ```
+
+5. Wdróż backend i frontend obsługujące organizacje. Sprawdź logowanie i `GET /org/me` (admin),
+   listę umów, brak rejestracji i odmowę `403` na `/contracts` dla kont bez członkostwa.
+   Przed wznowieniem zapisów ponów podgląd **z tymi samymi argumentami**. Jeśli przybyły stare
+   wiersze, sprawdź ich pochodzenie, ponów krok 4 i sprawdź podgląd ponownie.
+6. Dopiero gdy wszystkie liczniki podglądu wynoszą zero i nie ma starych instancji zapisujących dane:
+
+   ```bash
+   alembic upgrade 0003
+   alembic check
+   ```
+
+   Oczekiwane `No new upgrade operations detected.`. Sprawdź eksport po `--org-id`, dopiero wtedy
+   przywróć ruch i dodawaj nowe osoby. Wyłączenie testowych kont Auth to osobna decyzja.
+
+Przy błędzie zatrzymaj wdrożenie i zachowaj blokadę zapisów. Przed `0003` schemat pozwala na
+powrót poprzedniej wersji, ale nie zapewnia ona separacji archiwum. Po `0003` stary backend nie
+zapisze danych bez `organization_id`: najpierw przywróć zgodność (`alembic downgrade 0002`),
+nie usuwaj tabel organizacji. Przed przywróceniem ruchu sprawdź dostęp i uzgodnij ewentualne
+odtworzenie kopii, zwłaszcza jeśli po wykonaniu backupu były zapisy.
 
 ## Szybka weryfikacja
 
@@ -156,9 +215,8 @@ Railway Cron to najprostsza opcja, bo zmienne bazy i Supabase są już w projekc
 
 1. W projekcie Railway dodaj nowy serwis z tego samego repo, z root directory `backend`.
 2. Ustaw Cron Schedule na `0 6 1 * *` (06:00 UTC, 1. dnia miesiąca).
-3. Ustaw Start Command na `python -m scripts.export_client_xlsx --client "Rutkowski Development"`.
+3. Ustaw `ORG_ID` na identyfikator firmy. Start Command: `sh -c 'python -m scripts.export_client_xlsx --org-id "$ORG_ID"'`.
 4. Skopiuj zmienne `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` i `CONTRACT_PHOTO_BUCKET` jako referencje z serwisu backendu.
-   Dodaj też `BILLBOARDHUB_CLIENTS`.
 5. Backup kwartalny ustaw w osobnym serwisie z harmonogramem `0 7 1 1,4,7,10 *`.
    Start Command: `python -m scripts.backup_full_zip`.
 

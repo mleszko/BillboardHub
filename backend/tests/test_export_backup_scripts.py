@@ -13,20 +13,21 @@ import openpyxl
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.models import Base
-from app.models.models import Contract, ImportSession, ImportStatus
+from app.models.models import Contract, ImportSession, ImportStatus, Organization, OrganizationMember
 from scripts import backup_full_zip, export_client_xlsx
+from tests.conftest import create_expand_schema
 
 IMPORT_AT = datetime(2026, 1, 10, 12, 0)  # naive UTC, like SQLite returns it
+ARCHIVE_ORG_ID = "00000000-0000-0000-0000-000000000000"
 
 
 def _make_db(path) -> str:
     url = f"sqlite+aiosqlite:///{path}"
+    create_expand_schema(url)
 
     async def setup() -> None:
         engine = create_async_engine(url)
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
             for i, owner in enumerate(["owner-a", "owner-a", "owner-b"]):
                 await conn.execute(
                     Contract.__table__.insert().values(
@@ -118,6 +119,7 @@ def _base_workbook_bytes() -> bytes:
 def _make_import_scenario_db(path) -> str:
     """owner-a: one imported file (completed), one edited after it, one created in the app."""
     url = f"sqlite+aiosqlite:///{path}"
+    create_expand_schema(url)
     contracts = [
         ("c-import", "owner-a", "base.xlsx", IMPORT_AT - timedelta(days=1), None),
         ("c-edited", "owner-a", "base.xlsx", IMPORT_AT + timedelta(days=1), None),
@@ -134,7 +136,6 @@ def _make_import_scenario_db(path) -> str:
     async def setup() -> None:
         engine = create_async_engine(url)
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
             for contract_id, owner, source, updated_at, notes in contracts:
                 await conn.execute(
                     Contract.__table__.insert().values(
@@ -171,6 +172,167 @@ def _make_import_scenario_db(path) -> str:
 def _column(ws, header: str) -> list:
     rows = list(ws.iter_rows(values_only=True))
     return [row[rows[0].index(header)] for row in rows[1:]]
+
+
+@pytest.fixture
+def org_export_args(tmp_path, monkeypatch):
+    url = f"sqlite+aiosqlite:///{tmp_path / 'db.sqlite'}"
+    create_expand_schema(url)
+
+    async def setup() -> None:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            await conn.execute(
+                Organization.__table__.insert(),
+                [
+                    {"id": "a", "name": "Team A"},
+                    {"id": "b", "name": "Team B"},
+                    {"id": "c", "name": "   "},
+                    {"id": "empty", "name": "Empty"},
+                    {"id": ARCHIVE_ORG_ID, "name": "Archive"},
+                ],
+            )
+            await conn.execute(
+                OrganizationMember.__table__.insert(),
+                [
+                    {"organization_id": "a", "user_id": "owner-a"},
+                    {"organization_id": "a", "user_id": "owner-b"},
+                    {"organization_id": "b", "user_id": "owner-c"},
+                    {"organization_id": "c", "user_id": "owner-d"},
+                ],
+            )
+            # The same original owner can have rows in several scopes, including unassigned rows.
+            for contract_id, owner, org_id in [
+                ("shared-a", "owner-a", "a"),
+                ("shared-b", "owner-b", "a"),
+                ("other", "owner-a", "b"),
+                ("no-import", "owner-b", "c"),
+                ("unassigned", "owner-a", None),
+                ("sealed", "owner-a", ARCHIVE_ORG_ID),
+            ]:
+                await conn.execute(
+                    Contract.__table__.insert().values(
+                        id=contract_id,
+                        owner_user_id=owner,
+                        organization_id=org_id,
+                        advertiser_name="X",
+                        expiry_date=date(2026, 12, 31),
+                    )
+                )
+            for label, owner, org_id, status, days in [
+                ("old", "owner-a", "a", ImportStatus.completed, -1),
+                ("shared", "owner-b", "a", ImportStatus.completed, 0),
+                ("failed", "owner-a", "a", ImportStatus.failed, 1),
+                ("other", "owner-b", "b", ImportStatus.completed, 2),
+                ("unassigned", "owner-b", None, ImportStatus.completed, 3),
+                ("sealed", "owner-a", ARCHIVE_ORG_ID, ImportStatus.completed, 4),
+            ]:
+                pointer = {"bucket": "client-imports", "path": f"{owner}/{label}.xlsx"}
+                await conn.execute(
+                    ImportSession.__table__.insert().values(
+                        owner_user_id=owner,
+                        organization_id=org_id,
+                        original_file_name=f"{label}.xlsx",
+                        file_type="xlsx",
+                        status=status,
+                        completed_at=IMPORT_AT + timedelta(days=days),
+                        storage_path=json.dumps({"archived_file": pointer}),
+                    )
+                )
+        await engine.dispose()
+
+    asyncio.run(setup())
+    monkeypatch.setattr(export_client_xlsx, "get_settings", lambda: types.SimpleNamespace(database_url=url))
+    monkeypatch.setattr(export_client_xlsx, "load_clients", lambda: pytest.fail("unexpected client lookup"))
+    monkeypatch.setattr(export_client_xlsx, "download_archived_file", lambda *_: pytest.fail("unexpected download"))
+    return ["--out-dir", str(tmp_path), "--month", "2026-12"]
+
+
+def test_org_export_shares_contracts_and_latest_completed_import_only_in_org(org_export_args, tmp_path, monkeypatch):
+    downloaded = []
+
+    def fake_download(bucket, path):
+        downloaded.append((bucket, path))
+        return _base_workbook_bytes()
+
+    monkeypatch.setattr(export_client_xlsx, "download_archived_file", fake_download)
+    assert export_client_xlsx.main([*org_export_args, "--org-id", " a "]) == 0
+    assert downloaded == [("client-imports", "owner-b/shared.xlsx")]
+    wb = openpyxl.load_workbook(tmp_path / "Team_A_2026-12.xlsx")
+    assert wb["BH info"]["B1"].value == "Team A"
+    assert "shared.xlsx" in wb["BH info"]["B4"].value
+    assert _column(wb["BH ID i zdjęcia"], "contract_id") == ["shared-a", "shared-b"]
+    assert _column(wb["BH ID i zdjęcia"], "owner_user_id") == ["owner-a", "owner-b"]
+
+
+def test_org_export_local_base_and_label_do_not_change_scope(org_export_args, tmp_path):
+    base = tmp_path / "base.xlsx"
+    base.write_bytes(_base_workbook_bytes())
+    assert export_client_xlsx.main(
+        [*org_export_args, "--org-id", "b", "--name", "Custom Label", "--base-file", str(base)]
+    ) == 0
+    wb = openpyxl.load_workbook(tmp_path / "Custom_Label_2026-12.xlsx")
+    assert wb["BH info"]["B1"].value == "Custom Label"
+    assert "other.xlsx" in wb["BH info"]["B4"].value
+    assert _column(wb["BH ID i zdjęcia"], "contract_id") == ["other"]
+
+
+def test_org_export_without_import_never_uses_owner_archive(org_export_args, tmp_path, capsys):
+    assert export_client_xlsx.main([*org_export_args, "--org-id", "c"]) == 0
+    assert "organization c" in capsys.readouterr().out
+    wb = openpyxl.load_workbook(tmp_path / "org_c_2026-12.xlsx")
+    assert wb.sheetnames == ["Umowy"]
+    assert _column(wb["Umowy"], "contract_id") == ["no-import"]
+
+
+@pytest.mark.parametrize(
+    "argv, reason",
+    [
+        (["--org-id", ""], "non-blank --org-id"),
+        (["--org-id", "  "], "non-blank --org-id"),
+        (["--org-id", "a", "--org-id", "b"], "exactly one"),
+        (["--org-id", "a", "--client", "Team A"], "--org-id cannot be combined"),
+        (["--org-id", "a", "--owner-id", "owner-a"], "--org-id cannot be combined"),
+    ],
+)
+def test_org_export_rejects_blank_or_mixed_scope(argv, reason, monkeypatch, capsys):
+    monkeypatch.setenv("BILLBOARDHUB_CLIENTS", "{}")
+    monkeypatch.setattr(export_client_xlsx, "get_settings", lambda: pytest.fail("unexpected database access"))
+    with pytest.raises(SystemExit) as exc:
+        export_client_xlsx.main(argv)
+    assert exc.value.code == 2
+    assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "org_id, reason",
+    [
+        ("missing", "Unknown organization"),
+        ("empty", "has no members"),
+        (ARCHIVE_ORG_ID, "has no members"),
+    ],
+)
+def test_org_export_refuses_unknown_or_memberless_org(org_export_args, tmp_path, capsys, org_id, reason):
+    with pytest.raises(SystemExit) as exc:
+        export_client_xlsx.main([*org_export_args, "--org-id", org_id, "--name", "Override"])
+    assert exc.value.code == 2
+    assert reason in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.xlsx"))
+
+
+@pytest.mark.parametrize("table", ["contracts", "import_sessions", "organizations", "organization_members"])
+def test_org_export_requires_complete_org_schema(org_export_args, tmp_path, capsys, table):
+    raw = sqlite3.connect(tmp_path / "db.sqlite")
+    if table in {"contracts", "import_sessions"}:
+        raw.execute(f"ALTER TABLE {table} RENAME COLUMN organization_id TO legacy_id")
+    else:
+        raw.execute(f"DROP TABLE {table}")
+    raw.close()
+    with pytest.raises(SystemExit) as exc:
+        export_client_xlsx.main([*org_export_args, "--org-id", "a"])
+    assert exc.value.code == 2
+    assert f"organizations schema (missing {table}." in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.xlsx"))
 
 
 def test_export_appends_bh_sheets_to_archived_original(tmp_path, monkeypatch):
@@ -285,6 +447,11 @@ def test_scripts_work_on_db_older_than_models(tmp_path, monkeypatch):
 
     assert export_client_xlsx.main(["--client", "Firma A", "--out-dir", str(tmp_path), "--month", "2026-12"]) == 0
     wb = openpyxl.load_workbook(tmp_path / "Firma_A_2026-12.xlsx")
+    assert _column(wb["Umowy"], "contract_id") == ["c1"]
+
+    owners = ["--owner-id", "owner-a", "--owner-id", "owner-b", "--name", "Owners"]
+    assert export_client_xlsx.main([*owners, "--out-dir", str(tmp_path), "--month", "2026-12"]) == 0
+    wb = openpyxl.load_workbook(tmp_path / "Owners_2026-12.xlsx")
     assert _column(wb["Umowy"], "contract_id") == ["c1"]
 
     assert backup_full_zip.main(["--out-dir", str(tmp_path / "out")]) == 0

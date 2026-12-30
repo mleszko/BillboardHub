@@ -76,7 +76,7 @@ type ContractItem = {
   city: string | null;
   location_address: string | null;
   surface_size?: string | null;
-  start_date?: string | null;
+  start_date: string | null;
   expiry_date: string;
   expiry_unknown?: boolean;
   contract_status: string;
@@ -793,7 +793,7 @@ function OnboardingScreen({ canWrite }: { canWrite: boolean }) {
       </div>
 
       <p className="mt-12 text-xs text-muted-foreground">
-        Twoje dane są oddzielone od trybu demo — tu zobaczysz wyłącznie to, co sam wgrasz.
+        Dane organizacji są wspólne dla jej członków i oddzielone od trybu demo.
       </p>
     </div>
   );

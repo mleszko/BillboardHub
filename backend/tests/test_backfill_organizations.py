@@ -5,11 +5,13 @@ import sqlite3
 import types
 from datetime import date, datetime
 
+import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.models import Base
+from app.models import ARCHIVE_ORGANIZATION_ID
 from app.models.models import Contract, HubertConversation, ImportSession, Profile
-from scripts import backfill_organizations
+from scripts import add_org_member, backfill_organizations
+from tests.conftest import create_expand_schema
 
 PROFILES = [
     # user_id, email, company_name, created_at
@@ -23,11 +25,11 @@ CONTRACT_OWNERS = {"c-old": "u-old", "c-new": "u-new", "c-solo": "u-solo", "c-no
 
 def _make_db(path) -> str:
     url = f"sqlite+aiosqlite:///{path}"
+    create_expand_schema(url)
 
     async def setup() -> None:
         engine = create_async_engine(url)
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
             for user_id, email, company, created_at in PROFILES:
                 await conn.execute(
                     Profile.__table__.insert().values(
@@ -201,4 +203,52 @@ def test_missing_schema_is_reported(tmp_path, monkeypatch, capsys):
     _use_db(monkeypatch, f"sqlite+aiosqlite:///{db}")
 
     assert backfill_organizations.main(["--apply"]) == 1
-    assert "alembic upgrade head" in capsys.readouterr().err
+    assert "alembic upgrade 0002" in capsys.readouterr().err
+
+
+def test_selected_admin_only_and_sealed_archive(tmp_path, monkeypatch):
+    db = tmp_path / "db.sqlite"
+    url = _make_db(db)
+    _use_db(monkeypatch, url)
+    args = ["--org-name", "ACME", "--keep-user-id", "u-new"]
+    before = _snapshot(db)
+    timestamps = _query(db, "SELECT id, updated_at FROM contracts ORDER BY id")
+    assert backfill_organizations.main(args) == 0
+    assert _snapshot(db) == before
+
+    assert backfill_organizations.main([*args, "--apply"]) == 0
+    assert _members(db) == {"u-new": ("ACME", "admin")}
+    org_id = _query(db, "SELECT organization_id FROM organization_members")[0][0]
+    assert org_id != ARCHIVE_ORGANIZATION_ID
+    assert _contract_orgs(db) == {
+        cid: org_id if owner == "u-new" else ARCHIVE_ORGANIZATION_ID for cid, owner in CONTRACT_OWNERS.items()
+    }
+    assert _query(db, "SELECT organization_id FROM import_sessions") == [(org_id,)]
+    assert _query(db, "SELECT organization_id FROM hubert_conversations") == [(ARCHIVE_ORGANIZATION_ID,)]
+    assert _query(db, "SELECT id, updated_at FROM contracts ORDER BY id") == timestamps
+
+    applied = _snapshot(db)
+    assert backfill_organizations.main([*args, "--apply"]) == 0
+    assert backfill_organizations.main(["--apply"]) == 1
+    for email in ("old@acme.pl", "unknown@example.com"):
+        report = asyncio.run(add_org_member.run_add_member(url, email=email, org_id=ARCHIVE_ORGANIZATION_ID, apply=True))
+        assert report.errors and not report.applied
+    with sqlite3.connect(db) as conn, pytest.raises(sqlite3.IntegrityError, match="no_archive"):
+        conn.execute("UPDATE organization_members SET organization_id=?", (ARCHIVE_ORGANIZATION_ID,))
+    assert _snapshot(db) == applied
+
+
+def test_cutover_rejects_missing_user_and_conflicting_data(tmp_path):
+    db = tmp_path / "db.sqlite"
+    url = _make_db(db)
+    for user_id in ("unknown", ""):
+        report = asyncio.run(backfill_organizations.run_backfill(url, org_name="ACME", keep_user_id=user_id, apply=True))
+        assert report.errors and not report.applied
+    assert _members(db) == {}
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO organizations VALUES ('active', 'ACME', '2026-01-01')")
+        conn.execute("UPDATE hubert_conversations SET organization_id='active'")
+    before = _snapshot(db)
+    report = asyncio.run(backfill_organizations.run_backfill(url, org_name="ACME", keep_user_id="u-new", apply=True))
+    assert report.errors and not report.applied
+    assert _snapshot(db) == before

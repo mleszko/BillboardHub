@@ -1,5 +1,6 @@
 from app.models.base import Base
 from app.models.models import (
+    ARCHIVE_ORGANIZATION_ID,
     AppMode,
     BillboardType,
     Contract,
@@ -23,6 +24,7 @@ from app.models.models import (
 )
 
 __all__ = [
+    "ARCHIVE_ORGANIZATION_ID",
     "Base",
     "Profile",
     "Organization",

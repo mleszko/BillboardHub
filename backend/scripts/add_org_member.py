@@ -15,7 +15,7 @@ Dry run unless --apply (prints the plan, writes nothing). Exit code 1 = error.
                                                has to be sent, so the token is not printed.
 
 A user can belong to one organization only; a membership elsewhere is reported as an error.
-Requires the 0002 schema (app startup or `alembic upgrade head`).
+Requires the 0002 schema (`alembic upgrade 0002` before the initial backfill).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import get_settings
-from app.models import Organization, OrganizationInvite, OrganizationMember, OrgRole, Profile
+from app.models import ARCHIVE_ORGANIZATION_ID, Organization, OrganizationInvite, OrganizationMember, OrgRole, Profile
 
 # Import registers all tables on Base.metadata.
 import app.models.models  # noqa: F401
@@ -80,6 +80,9 @@ async def _add_member(
 ) -> None:
     organization = await _resolve_organization(db, org_id, org_name, report)
     if organization is None:
+        return
+    if organization.id == ARCHIVE_ORGANIZATION_ID:
+        report.errors.append("The archive cannot have members or invitations.")
         return
     email_key = email.strip().lower()
     profiles = list(

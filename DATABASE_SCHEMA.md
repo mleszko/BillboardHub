@@ -355,6 +355,11 @@ CREATE TABLE organization_invites (
 
 Indexes: `ix_organization_members_organization_id`, `ix_organization_invites_organization_id`, `ix_organization_invites_email`.
 
+The all-zero UUID is reserved for the sealed legacy archive. CHECK constraints on both
+`organization_members` and `organization_invites` disallow that organization. The initial
+`--keep-user-id` backfill gives only the selected profile an admin membership in the named company;
+all other owners' rows go to the archive without deleting Auth users or granting them access.
+
 API: `GET /org/me` returns `{user_id, role, organization: {id, name, created_at}}`, or 404 without a membership.
 Backend dependencies (`app.core.membership`):
 
@@ -394,33 +399,26 @@ admin-only with a dry-run preview. Re-import rules:
 `backend/alembic.ini` + `backend/migrations/` (async, URL from `DATABASE_URL`; override with `alembic -x dburl=...`).
 
 - `0001` baseline = schema on `main` before organizations. Only fresh databases run it; existing ones are stamped.
-- `0002` expand = the organization tables + nullable `organization_id` columns. It is idempotent.
+- `0002` expand = the organization tables + nullable `organization_id` columns, archive constraints
+  and PostgreSQL RLS on all application tables and the version table.
 - `0003` enforce = `organization_id NOT NULL` on the 8 tenant tables. It refuses to run (clear error, nothing changed)
-  while any row has `organization_id IS NULL`, so run `scripts.backfill_organizations --apply` first.
-  It is **not** part of the startup ALTER path. Note: the ORM models keep `nullable=True` (legacy-row tests/scripts use
-  `create_all`), so after `0003` `alembic check` reports nullability drift on these columns. This is expected.
+  while any row has `organization_id IS NULL`. The ORM models match `0003`.
 
-App startup (`init_db`: `create_all` + ad-hoc ALTERs) **still runs** and creates the same `0002` objects with the same names,
-so a deploy works without running Alembic. Existing database (Supabase), once:
+PostgreSQL startup **does not run DDL**. It refuses to start if any application table is missing
+or lacks RLS. Only local SQLite retains `create_all` and legacy ALTERs.
+For an existing, unversioned Supabase database confirmed to match `0001`, once:
 
 ```bash
 cd backend
 alembic stamp 0001        # "this DB already has the baseline"
-alembic upgrade 0002      # creates what is missing, no-op if startup already did it (head = 0003, see below)
-alembic check             # expect "No new upgrade operations detected"
+alembic upgrade 0002      # stop before 0003 to assign existing rows
+alembic current           # expect 0002
 ```
 
-New schema changes should go through new Alembic revisions. The ALTER list in `database.py` stays only for older deployments.
-
-Deploy order for shared organization data:
-
-1. Backup.
-2. `backfill_organizations --apply`.
-3. Deploy the org-scoped backend/frontend.
-4. `backfill_organizations --apply` again, for rows written by the old version in between.
-5. `alembic upgrade 0003`.
-
-Details: `backend/scripts/README.md`, section 4.
+For a fresh empty database, use `alembic upgrade head` instead of stamping it.
+For an existing portfolio, back up **before** the commands above, then follow the scoped
+[release procedure](backend/scripts/README.md#4-organizacje-dodanie-użytkownika-i-kolejność-wdrożenia).
+Run `alembic check` only at head, after `0003`.
 
 ---
 
@@ -449,14 +447,12 @@ Any unknown or unmapped source columns should remain in `raw_payload` for audit.
 
 ---
 
-## 5) RLS Policy Direction (Implementation Phase)
+## 5) PostgreSQL access
 
-Planned Row-Level Security strategy:
-
-- Enable RLS on all `public` tables.
-- Policy baseline: `owner_user_id = auth.uid()` for select/insert/update/delete.
-- `profiles` uses `user_id = auth.uid()`.
-- Hubert tables (`hubert_*`) can be additionally constrained by mode-specific checks in backend service layer.
+FastAPI connects with a trusted server-side role that owns the tables or bypasses RLS.
+The browser uses Supabase Auth, **not** direct Data API access to application tables.
+`0002` enables RLS without creating client policies. Review any pre-existing policies separately:
+enabling RLS does not remove them. Organization and private conversation checks are enforced by FastAPI.
 
 ---
 
@@ -475,6 +471,6 @@ Planned Row-Level Security strategy:
 ## 7) Open Decisions for Next Step
 
 - Team accounts: queries are organization-scoped (section 3.10). Still open: invite/member management UI, import "replace" mode
-  (admin-only, dry-run preview), RLS per organization.
+  (admin-only, dry-run preview).
 - Whether geospatial indexing (PostGIS) is needed now or in demo phase.
 - Whether contract financials should split into separate normalized value tables.

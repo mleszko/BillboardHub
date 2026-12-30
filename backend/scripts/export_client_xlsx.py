@@ -6,13 +6,15 @@ only sheets prefixed "BH" are appended with what the app added or changed since 
 Without a base file the output is a single "Umowy" sheet with every contract.
 
 Usage (from backend/):
-    python -m scripts.export_client_xlsx --client "Rutkowski Development"
-    python -m scripts.export_client_xlsx --client "Rutkowski Development" --base-file ../Outdoor_2026.xlsx
-    python -m scripts.export_client_xlsx --owner-id <uuid> [--owner-id <uuid> ...] --name "Firma"
+    python -m scripts.export_client_xlsx --org-id <uuid> [--name "Firma"]
+    python -m scripts.export_client_xlsx --client "Firma" [--base-file base.xlsx]
+    python -m scripts.export_client_xlsx --owner-id <uuid> [--owner-id <uuid> ...] [--name "Firma"]
 
+--org-id requires an organization with members. It selects both contracts and imports by
+organization_id, never by owner, and cannot be combined with --client or --owner-id.
 Client -> owner_user_id mapping is read from the BILLBOARDHUB_CLIENTS env var (JSON)
 or from scripts/clients.json (see scripts/clients.example.json).
-Exit code 2: the file was written, but the archived original could not be used (database-only fallback).
+Exit code 2: invalid arguments/scope (no file) or an unusable archived original (database-only file).
 """
 
 from __future__ import annotations
@@ -39,10 +41,11 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sqlalchemy import Column, Table, inspect, select
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import NoSuchTableError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.models.models import Contract, ImportSession, ImportStatus
+from app.models.models import Contract, ImportSession, ImportStatus, Organization, OrganizationMember
 from app.services.import_archive import archived_file_from_session, download_archived_file
 
 CLIENTS_FILE = Path(__file__).resolve().parent / "clients.json"
@@ -56,7 +59,7 @@ BH_IDS = "BH ID i zdjęcia"
 CHANGE_TOLERANCE = timedelta(minutes=2)
 BH_TAB_COLOR = "1F4E78"
 
-# (header, width) — first block mirrors the input workbook (Outdoor_2026.xlsx) column order.
+# (header, width) — first block mirrors the input workbook column order.
 COLUMNS: list[tuple[str, int]] = [
     ("l.p.", 6),
     ("miasto", 16),
@@ -124,9 +127,9 @@ def load_clients() -> dict[str, list[str]]:
     }
 
 
-def slugify(value: str) -> str:
+def slugify(value: str, fallback: str = "client") -> str:
     slug = re.sub(r"[^A-Za-z0-9]+", "_", value).strip("_")
-    return slug or "client"
+    return slug or fallback
 
 
 def _fmt_date(value: date | None) -> str:
@@ -365,22 +368,60 @@ def load_base_file(base_file: str | None, last_import: ImportInfo | None) -> tup
         return None, name, f"cannot download archived original {pointer['bucket']}/{pointer['path']}: {exc}"
 
 
-def _existing_columns(sync_conn: Connection, table: Table) -> list[Column]:
+class ExportScopeError(ValueError):
+    """The requested scope cannot be resolved safely."""
+
+
+def _existing_columns(sync_conn: Connection, table: Table, required: tuple[str, ...] = ()) -> list[Column]:
     """Model columns that exist in the DB, so the export works before/after schema migrations."""
-    present = {col["name"] for col in inspect(sync_conn).get_columns(table.name)}
+    try:
+        present = {col["name"] for col in inspect(sync_conn).get_columns(table.name)}
+    except NoSuchTableError:
+        if not required:
+            raise
+        present = set()
+    for name in required:
+        if name not in present:
+            raise ExportScopeError(f"--org-id requires the organizations schema (missing {table.name}.{name})")
     return [col for col in table.c if col.name in present]
 
 
-async def fetch_data(database_url: str, owner_ids: list[str]) -> tuple[list[Contract], ImportInfo | None]:
+def _require_organization(sync_conn: Connection, org_id: str) -> str:
+    _existing_columns(sync_conn, Organization.__table__, ("id", "name"))
+    _existing_columns(sync_conn, OrganizationMember.__table__, ("organization_id",))
+    has_members = select(1).where(OrganizationMember.organization_id == Organization.id).exists()
+    org = sync_conn.execute(
+        select(Organization.name, has_members.label("has_members")).where(Organization.id == org_id)
+    ).first()
+    if org is None:
+        raise ExportScopeError(f"Unknown organization for --org-id {org_id!r}")
+    if not org.has_members:
+        raise ExportScopeError(f"Cannot export --org-id {org_id!r}: organization has no members")
+    return org.name
+
+
+async def fetch_data(
+    database_url: str, owner_ids: list[str], *, org_id: str | None = None
+) -> tuple[list[Contract], ImportInfo | None, str | None]:
     engine = create_async_engine(database_url, future=True)
     sessions = ImportSession.__table__
+    org_name = None
     try:
         async with engine.connect() as conn:
-            contract_cols = await conn.run_sync(_existing_columns, Contract.__table__)
-            session_cols = await conn.run_sync(_existing_columns, sessions)
+            required = ("organization_id",) if org_id is not None else ()
+            contract_cols = await conn.run_sync(_existing_columns, Contract.__table__, required)
+            session_cols = await conn.run_sync(_existing_columns, sessions, required)
+            if org_id is not None:
+                org_name = await conn.run_sync(_require_organization, org_id)
+                contract_scope = Contract.organization_id == org_id
+                session_scope = sessions.c.organization_id == org_id
+            else:
+                contract_scope = Contract.owner_user_id.in_(owner_ids)
+                session_scope = sessions.c.owner_user_id.in_(owner_ids)
+
             result = await conn.execute(
                 select(*contract_cols)
-                .where(Contract.owner_user_id.in_(owner_ids))
+                .where(contract_scope)
                 .order_by(Contract.city, Contract.location_address, Contract.id)
             )
             contracts = [Contract(**dict(row._mapping)) for row in result]
@@ -388,7 +429,7 @@ async def fetch_data(database_url: str, owner_ids: list[str]) -> tuple[list[Cont
                 await conn.execute(
                     select(*session_cols)
                     .where(
-                        sessions.c.owner_user_id.in_(owner_ids),
+                        session_scope,
                         sessions.c.status == ImportStatus.completed,
                         sessions.c.completed_at.is_not(None),
                     )
@@ -406,16 +447,17 @@ async def fetch_data(database_url: str, owner_ids: list[str]) -> tuple[list[Cont
             completed_at=last.completed_at,
             archived_file=archived_file_from_session(last.storage_path),
         )
-    return contracts, last_import
+    return contracts, last_import, org_name
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument("--org-id", type=str.strip, action="append", help="One organization ID (exclusive)")
     parser.add_argument("--client", help="Client name from BILLBOARDHUB_CLIENTS / scripts/clients.json")
     parser.add_argument("--owner-id", action="append", default=[], help="owner_user_id (repeatable)")
-    parser.add_argument("--name", help="Client name used in the file name when using --owner-id")
+    parser.add_argument("--name", help="Override the label in the file name and BH info")
     parser.add_argument("--out-dir", default="exports", help="Output directory (default: exports/)")
     parser.add_argument("--month", help="Label YYYY-MM for the file name (default: current month)")
     parser.add_argument(
@@ -423,6 +465,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Local .xlsx to start from instead of the archived original of the latest import",
     )
     args = parser.parse_args(argv)
+
+    org_id = None
+    if args.org_id is not None:
+        if args.client is not None or args.owner_id:
+            parser.error("--org-id cannot be combined with --client or --owner-id")
+        if len(args.org_id) != 1 or not args.org_id[0]:
+            parser.error("Provide exactly one non-blank --org-id")
+        org_id = args.org_id[0]
 
     owner_ids = list(args.owner_id)
     name = args.name or args.client
@@ -432,13 +482,23 @@ def main(argv: list[str] | None = None) -> int:
             known = ", ".join(sorted(clients)) or "(none configured)"
             parser.error(f"Unknown client {args.client!r}. Known: {known}")
         owner_ids += clients[args.client]
-    if not owner_ids:
-        parser.error("Provide --client or at least one --owner-id")
+    if org_id is None and not owner_ids:
+        parser.error("Provide --org-id, --client or at least one --owner-id")
     if args.base_file and not Path(args.base_file).is_file():
         parser.error(f"--base-file not found: {args.base_file}")
 
     month = args.month or datetime.now(LOCAL_TZ).strftime("%Y-%m")
-    contracts, last_import = asyncio.run(fetch_data(get_settings().database_url, owner_ids))
+    try:
+        contracts, last_import, org_name = asyncio.run(
+            fetch_data(get_settings().database_url, owner_ids, org_id=org_id)
+        )
+    except ExportScopeError as exc:
+        parser.error(str(exc))
+
+    if org_id is not None:
+        name = (args.name or "").strip() or (org_name or "").strip()
+        if not slugify(name, fallback="") or name.startswith("="):
+            name = f"org_{org_id}"
 
     base_bytes, base_name, problem = load_base_file(args.base_file, last_import)
     built = None
@@ -471,7 +531,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"Warning: database-only snapshot - {reason}", file=sys.stderr)
         build_workbook(contracts).save(out_path)
-        print(f"Wrote {len(contracts)} contracts for {len(owner_ids)} owner(s) -> {out_path}")
+        scope = f"organization {org_id}" if org_id is not None else f"{len(owner_ids)} owner(s)"
+        print(f"Wrote {len(contracts)} contracts for {scope} -> {out_path}")
     return 2 if problem else 0
 
 

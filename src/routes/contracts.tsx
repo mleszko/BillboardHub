@@ -67,7 +67,7 @@ type BackendContract = {
   contract_number: string | null;
   billboard_code: string | null;
   asset_name?: string | null;
-  billboard_type?: string | null;
+  billboard_type: string | null;
   advertiser_name: string;
   investment_name?: string | null;
   property_owner_name?: string | null;
