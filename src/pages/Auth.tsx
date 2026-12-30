@@ -6,15 +6,13 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { endDemo, isDemoMode } from "@/lib/demo";
 import { useAuth } from "@/contexts/AuthContext";
-import { toast } from "sonner";
 
 export function AuthPage() {
   const navigate = useNavigate();
-  const { signIn, signUp, session, loading, authConfigured, refreshSession } = useAuth();
+  const { signIn, session, loading, authConfigured, refreshSession } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -39,22 +37,6 @@ export function AuthPage() {
       return;
     }
 
-    if (mode === "signup") {
-      const { error } = await signUp(email, password);
-      if (error) {
-        setFormError(error.message);
-        setIsSubmitting(false);
-        return;
-      }
-      toast.message("Konto utworzone", {
-        description:
-          "Jeśli w projekcie Supabase włączone jest potwierdzanie e-mail, sprawdź skrzynkę. Możesz się teraz zalogować.",
-      });
-      setMode("signin");
-      setIsSubmitting(false);
-      return;
-    }
-
     const { error } = await signIn(email, password);
     if (error) {
       setFormError(error.message);
@@ -70,13 +52,9 @@ export function AuthPage() {
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="space-y-2">
-          <CardTitle className="text-2xl">
-            {mode === "signin" ? "Logowanie" : "Rejestracja"}
-          </CardTitle>
+          <CardTitle className="text-2xl">Logowanie</CardTitle>
           <CardDescription>
-            {mode === "signin"
-              ? "Zaloguj się, aby korzystać z danych z backendu i importu Excel."
-              : "Utwórz konto (Supabase Auth). Po rejestracji możesz się zalogować."}
+            Zaloguj się, aby korzystać z danych z backendu i importu Excel.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -104,7 +82,7 @@ export function AuthPage() {
                 id="password"
                 type="password"
                 placeholder="••••••••"
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                autoComplete="current-password"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 minLength={6}
@@ -112,20 +90,14 @@ export function AuthPage() {
               />
             </div>
             <Button type="submit" className="w-full" disabled={isSubmitting || loading}>
-              {isSubmitting ? "Proszę czekać…" : mode === "signin" ? "Zaloguj" : "Załóż konto"}
+              {isSubmitting ? "Proszę czekać…" : "Zaloguj"}
             </Button>
           </form>
           <div className="mt-4 flex flex-col gap-2 text-center text-sm text-muted-foreground">
-            <button
-              type="button"
-              className="text-primary underline-offset-4 hover:underline"
-              onClick={() => {
-                setMode(mode === "signin" ? "signup" : "signin");
-                setFormError(null);
-              }}
-            >
-              {mode === "signin" ? "Nie masz konta? Zarejestruj się" : "Masz konto? Zaloguj się"}
-            </button>
+            <p>
+              Dostęp tylko na zaproszenie — konta zakłada administrator. Jeśli potrzebujesz dostępu,
+              skontaktuj się z administratorem.
+            </p>
             <Link to="/" className="text-primary underline-offset-4 hover:underline">
               Wróć na stronę główną
             </Link>

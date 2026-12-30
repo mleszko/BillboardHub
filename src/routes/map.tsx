@@ -230,7 +230,7 @@ function MapPage() {
   const mapRows = useMemo<Billboard[]>(() => {
     if (demo) return billboards;
     return backendRows
-      .map((item) => {
+      .map((item): Billboard | null => {
         const type = mapBillboardType(item.billboard_type);
         const exactLat = Number(item.latitude);
         const exactLng = Number(item.longitude);
@@ -239,7 +239,8 @@ function MapPage() {
         const approx = !hasExact && !fromRaw ? fallbackCoords(item) : null;
         const lat = hasExact ? exactLat : (fromRaw?.lat ?? approx?.lat);
         const lng = hasExact ? exactLng : (fromRaw?.lng ?? approx?.lng);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng))
+          return null;
         return {
           id: item.id,
           code:

@@ -16,7 +16,6 @@ export type AuthContextValue = {
   loading: boolean;
   authConfigured: boolean;
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>;
-  signUp: (email: string, password: string) => Promise<{ error: Error | null }>;
   signOut: () => Promise<void>;
   refreshSession: () => Promise<void>;
 };
@@ -77,21 +76,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [authConfigured],
   );
 
-  const signUp = useCallback(
-    async (email: string, password: string) => {
-      if (!authConfigured) {
-        return {
-          error: new Error(
-            "Rejestracja wymaga skonfigurowanego Supabase (VITE_SUPABASE_URL, VITE_SUPABASE_ANON).",
-          ),
-        };
-      }
-      const { error } = await getSupabaseClient().auth.signUp({ email, password });
-      return { error: error ? new Error(error.message) : null };
-    },
-    [authConfigured],
-  );
-
   const signOut = useCallback(async () => {
     if (!authConfigured) return;
     await getSupabaseClient().auth.signOut();
@@ -105,11 +89,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       authConfigured,
       signIn,
-      signUp,
       signOut,
       refreshSession,
     }),
-    [session, loading, authConfigured, signIn, signUp, signOut, refreshSession],
+    [session, loading, authConfigured, signIn, signOut, refreshSession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

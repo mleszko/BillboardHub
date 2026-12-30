@@ -36,8 +36,8 @@ import { isDemoMode } from "@/lib/demo";
 import { getBillboards, useBillboards } from "@/lib/data-store";
 import { requireSessionForAppRoute } from "@/lib/require-session";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
-import { useBackendProfile } from "@/hooks/use-backend-profile";
-import { useAuth } from "@/contexts/AuthContext";
+import { useOrgMembership } from "@/hooks/use-org-membership";
+import { apiErrorMessage } from "@/lib/api-errors";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import {
   billingMonthsCount,
@@ -67,7 +67,7 @@ type BackendContract = {
   contract_number: string | null;
   billboard_code: string | null;
   asset_name?: string | null;
-  billboard_type?: string | null;
+  billboard_type: string | null;
   advertiser_name: string;
   investment_name?: string | null;
   property_owner_name?: string | null;
@@ -411,8 +411,7 @@ function ContractsPage() {
   const [customPrompt, setCustomPrompt] = useState("");
   const [customOutputType, setCustomOutputType] = useState<"text" | "number">("text");
   const { data: demoBillboardRows } = useBillboards();
-  const { user } = useAuth();
-  const { profile } = useBackendProfile();
+  const { canWrite, isAdmin } = useOrgMembership();
   const protectedApiReady = useProtectedApiReady();
 
   useEffect(() => {
@@ -439,8 +438,7 @@ function ContractsPage() {
         headers: await getBackendAuthHeaders(),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się pobrać kontraktów.");
+        throw new Error(await apiErrorMessage(response, "Nie udało się pobrać kontraktów."));
       }
       const payload = (await response.json()) as ContractsResponse;
       const items = payload.items ?? [];
@@ -517,8 +515,7 @@ function ContractsPage() {
         headers: await getBackendAuthHeaders(),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się usunąć umowy.");
+        throw new Error(await apiErrorMessage(response, "Nie udało się usunąć umowy."));
       }
       toast.success("Umowa została usunięta.");
       const removedId = deleteRow.id;
@@ -541,8 +538,9 @@ function ContractsPage() {
         headers: await getBackendAuthHeaders(),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się usunąć wszystkich billboardów.");
+        throw new Error(
+          await apiErrorMessage(response, "Nie udało się usunąć wszystkich billboardów."),
+        );
       }
       toast.success("Usunięto wszystkie billboardy.");
       setDeleteAllOpen(false);
@@ -565,8 +563,7 @@ function ContractsPage() {
         headers: await getBackendAuthHeaders(),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się usunąć zdjęcia.");
+        throw new Error(await apiErrorMessage(response, "Nie udało się usunąć zdjęcia."));
       }
       toast.success("Zdjęcie zostało usunięte.");
       setDetailRow((current) => (current ? { ...current, photoUrl: null } : null));
@@ -584,7 +581,8 @@ function ContractsPage() {
     setContractDialogOpen(true);
   };
 
-  const rowIsEditable = (row: ContractRow) => !demo || row.id.startsWith("local-");
+  // Demo: only locally added rows. Backend: organization members/admins (viewer is read-only).
+  const rowIsEditable = (row: ContractRow) => (demo ? row.id.startsWith("local-") : canWrite);
 
   const openEditContract = (row: ContractRow) => {
     if (!rowIsEditable(row)) {
@@ -704,22 +702,6 @@ function ContractsPage() {
   const createCustomColumn = useCallback(async () => {
     if (demo) return;
     const headers = await getBackendAuthHeaders();
-    let ownerUserId = profile?.user_id || user?.id;
-    if (!ownerUserId) {
-      try {
-        const meResponse = await fetch(`${API_BASE_URL}/auth/me`, { headers });
-        if (meResponse.ok) {
-          const me = (await meResponse.json()) as { user_id?: string };
-          ownerUserId = me.user_id || null;
-        }
-      } catch {
-        // Surface a user-facing error below if we still do not have user id.
-      }
-    }
-    if (!ownerUserId) {
-      toast.error("Nie udało się ustalić użytkownika dla nowej kolumny AI.");
-      return;
-    }
     const name = customName.trim();
     const prompt = customPrompt.trim();
     if (!name || !prompt) {
@@ -735,15 +717,13 @@ function ContractsPage() {
           ...headers,
         },
         body: JSON.stringify({
-          owner_user_id: ownerUserId,
           name,
           prompt_template: prompt,
           output_type: customOutputType,
         }),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się utworzyć kolumny AI.");
+        throw new Error(await apiErrorMessage(response, "Nie udało się utworzyć kolumny AI."));
       }
       toast.success("Kolumna AI została utworzona. Trwa obliczanie wartości.");
       setCustomDialogOpen(false);
@@ -753,15 +733,7 @@ function ContractsPage() {
     } finally {
       setCustomCreateBusy(false);
     }
-  }, [
-    customName,
-    customOutputType,
-    customPrompt,
-    demo,
-    profile?.user_id,
-    reloadBackendRows,
-    user?.id,
-  ]);
+  }, [customName, customOutputType, customPrompt, demo, reloadBackendRows]);
 
   const viewTotals = useMemo(() => {
     const sumMonthly = rows.reduce((s, r) => s + r.monthlyPrice, 0);
@@ -775,17 +747,21 @@ function ContractsPage() {
       subtitle={`${viewTotals.count} w widoku · ${sourceRows.length} łącznie w portfelu`}
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" className="gap-1.5" onClick={openNewContract}>
-            <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">Nowy billboard</span>
-          </Button>
-          <Button asChild size="sm" variant="outline" className="gap-1.5">
-            <Link to="/import">
-              <span className="hidden sm:inline">Importuj Excel</span>
-              <span className="sm:hidden">Import</span>
-            </Link>
-          </Button>
-          {!demo && (
+          {(demo || canWrite) && (
+            <Button size="sm" className="gap-1.5" onClick={openNewContract}>
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">Nowy billboard</span>
+            </Button>
+          )}
+          {(demo || canWrite) && (
+            <Button asChild size="sm" variant="outline" className="gap-1.5">
+              <Link to="/import">
+                <span className="hidden sm:inline">Importuj Excel</span>
+                <span className="sm:hidden">Import</span>
+              </Link>
+            </Button>
+          )}
+          {!demo && canWrite && (
             <Button
               size="sm"
               variant="outline"
@@ -797,7 +773,7 @@ function ContractsPage() {
               <span className="sm:hidden">Kolumna AI</span>
             </Button>
           )}
-          {!demo && (
+          {!demo && isAdmin && (
             <Button
               size="sm"
               variant="destructive"
@@ -822,7 +798,9 @@ function ContractsPage() {
           canEdit={detailRow != null && rowIsEditable(detailRow)}
           onEditRequest={detailRow ? () => openEditContract(detailRow) : undefined}
           onDeletePhoto={
-            !demo && detailRow?.photoUrl ? () => void deletePhotoFromContract() : undefined
+            !demo && canWrite && detailRow?.photoUrl
+              ? () => void deletePhotoFromContract()
+              : undefined
           }
           deletingPhoto={deletePhotoBusy}
         />
@@ -1126,7 +1104,7 @@ function ContractsPage() {
                         <Pencil className="h-3.5 w-3.5" /> Edytuj
                       </Button>
                     )}
-                    {!demo && (
+                    {!demo && canWrite && (
                       <Button
                         size="sm"
                         variant="outline"
@@ -1231,7 +1209,7 @@ function ContractsPage() {
                               <Pencil className="h-3.5 w-3.5" /> Edytuj
                             </Button>
                           )}
-                          {!demo && (
+                          {!demo && canWrite && (
                             <Button
                               size="sm"
                               variant="outline"

@@ -4,19 +4,20 @@ import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase-client";
 const DEV_USER_ID = "demo-user-1";
 const DEV_USER_EMAIL = "demo@billboardhub.local";
 
-/** Headers for FastAPI when calling protected routes. */
+/**
+ * Headers for FastAPI when calling protected routes.
+ * Dev headers are only used for local development without Supabase. Demo mode
+ * never authenticates against the backend (it runs on mock data only).
+ */
 export async function getBackendAuthHeaders(): Promise<Record<string, string>> {
-  if (typeof window !== "undefined" && isDemoMode()) {
-    return {
-      "x-dev-user-id": DEV_USER_ID,
-      "x-dev-user-email": DEV_USER_EMAIL,
-    };
-  }
   if (!isSupabaseConfigured()) {
     return {
       "x-dev-user-id": DEV_USER_ID,
       "x-dev-user-email": DEV_USER_EMAIL,
     };
+  }
+  if (typeof window !== "undefined" && isDemoMode()) {
+    return {};
   }
   const { data } = await getSupabaseClient().auth.getSession();
   const token = data.session?.access_token;

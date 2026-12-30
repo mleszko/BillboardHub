@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Boolean, Date, DateTime, Enum as SQLEnum, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Enum as SQLEnum, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.sqlite import JSON as SQLiteJSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -64,6 +64,34 @@ class CustomColumnValueStatus(str, Enum):
     failed = "failed"
 
 
+class OrgRole(str, Enum):
+    admin = "admin"
+    member = "member"
+    viewer = "viewer"
+
+
+# Reserved for legacy rows excluded from the customer migration. Never grant access.
+ARCHIVE_ORGANIZATION_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def _org_role_column(table_name: str) -> Mapped[OrgRole]:
+    # Stored as VARCHAR + CHECK (not a native PG enum) so adding roles later needs no ALTER TYPE.
+    return mapped_column(
+        SQLEnum(OrgRole, native_enum=False, length=20, create_constraint=True, name=f"ck_{table_name}_role"),
+        default=OrgRole.member,
+        nullable=False,
+    )
+
+
+def _organization_fk(table_name: str) -> Mapped[str]:
+    return mapped_column(
+        String(36),
+        ForeignKey("organizations.id", name=f"fk_{table_name}_organization_id"),
+        nullable=False,
+        index=True,
+    )
+
+
 class Profile(Base):
     __tablename__ = "profiles"
 
@@ -78,11 +106,61 @@ class Profile(Base):
     )
 
 
+class Organization(Base):
+    __tablename__ = "organizations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+
+class OrganizationMember(Base):
+    __tablename__ = "organization_members"
+    # v1: one organization per user (drop this constraint to allow several later).
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_organization_members_user_id"),
+        CheckConstraint(
+            f"organization_id <> '{ARCHIVE_ORGANIZATION_ID}'", name="ck_organization_members_no_archive"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[OrgRole] = _org_role_column("organization_members")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+
+class OrganizationInvite(Base):
+    __tablename__ = "organization_invites"
+    __table_args__ = (
+        CheckConstraint(
+            f"organization_id <> '{ARCHIVE_ORGANIZATION_ID}'", name="ck_organization_invites_no_archive"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    role: Mapped[OrgRole] = _org_role_column("organization_invites")
+    # SHA-256 hex of the invite token; the plain token is only ever sent to the invitee.
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+
 class Contract(Base):
     __tablename__ = "contracts"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("contracts")
     source_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_row_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     contract_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -127,6 +205,7 @@ class ContractCustomColumn(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("contract_custom_columns")
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     prompt_template: Mapped[str] = mapped_column(Text, nullable=False)
     output_type: Mapped[CustomColumnOutputType] = mapped_column(
@@ -148,6 +227,7 @@ class ContractCustomValue(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("contract_custom_values")
     contract_id: Mapped[str] = mapped_column(ForeignKey("contracts.id", ondelete="CASCADE"), nullable=False, index=True)
     column_id: Mapped[str] = mapped_column(
         ForeignKey("contract_custom_columns.id", ondelete="CASCADE"), nullable=False, index=True
@@ -174,6 +254,7 @@ class ImportSession(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("import_sessions")
     original_file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     file_type: Mapped[str] = mapped_column(String(20), nullable=False)
     storage_path: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -201,6 +282,7 @@ class ImportColumnMapping(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     import_session_id: Mapped[str] = mapped_column(ForeignKey("import_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("import_column_mappings")
     source_column_name: Mapped[str] = mapped_column(String(255), nullable=False)
     target_field_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     guessed_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
@@ -223,6 +305,7 @@ class ImportRow(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     import_session_id: Mapped[str] = mapped_column(ForeignKey("import_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("import_rows")
     source_row_number: Mapped[int] = mapped_column(Integer, nullable=False)
     raw_payload: Mapped[dict[str, Any]] = mapped_column(SQLiteJSON, nullable=False)
     normalized_payload: Mapped[dict[str, Any] | None] = mapped_column(SQLiteJSON, nullable=True)
@@ -242,6 +325,7 @@ class HubertConversation(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("hubert_conversations")
     mode: Mapped[AppMode] = mapped_column(SQLEnum(AppMode), default=AppMode.demo, nullable=False)
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     system_prompt_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -261,6 +345,7 @@ class HubertMessage(Base):
         ForeignKey("hubert_conversations.id", ondelete="CASCADE"), nullable=False, index=True
     )
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str] = _organization_fk("hubert_messages")
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     token_usage_input: Mapped[int | None] = mapped_column(Integer, nullable=True)

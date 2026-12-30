@@ -8,9 +8,9 @@ import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import UserContext, ensure_profile
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.membership import MembershipContext, get_current_membership, require_writer
 from app.models.models import Contract, ImportColumnMapping, ImportSession, ImportStatus
 from app.schemas.imports import (
     CANONICAL_FIELDS,
@@ -35,7 +35,8 @@ from app.services.import_excel import (
 )
 from app.services.import_guesser import heuristic_mapping_proposals
 from app.services.import_adapters import try_known_adapter
-from app.services.import_processor import apply_source_of_truth_contract_sync, confirm_mapping_and_import
+from app.services.import_archive import ARCHIVED_FILE_KEY, archive_uploaded_file
+from app.services.import_processor import confirm_mapping_and_import
 from app.services.import_templates import IMPORT_TEMPLATE_PRESETS
 from app.services.llm_gateway import chat_json_with_fallback
 
@@ -111,6 +112,7 @@ def _contract_model_fields() -> list[str]:
     excluded = {
         "id",
         "owner_user_id",
+        "organization_id",
         "created_at",
         "updated_at",
         "source_file_name",
@@ -222,17 +224,26 @@ def _guess_mapping_with_gpt(source_columns: list[str], sample_rows: list[dict[st
         return _sanitize_lp_contract_number_mapping(fallback), "heuristic-fallback", f"LLM mapping failed, fallback used: {exc}"
 
 
+async def _archive_upload(user_id: str, file: UploadFile) -> dict[str, Any] | None:
+    """Keep the client's original file (best effort) so exports can start from it."""
+    file_bytes = await file.read()
+    await file.seek(0)
+    return await archive_uploaded_file(user_id, file.filename or "uploaded-file", file_bytes)
+
+
 async def generate_mapping_proposal(
     db: AsyncSession,
     user_id: str,
     file: UploadFile,
     *,
+    organization_id: str,
     sheet_name: str = "",
     sheet_names: list[str] | None = None,
     header_row_1based: int = 0,
     skip_rows_before_header: int = 0,
     unpivot_month_columns: bool = False,
     monthly_aggregate: str = "mean",
+    archived_file: dict[str, Any] | None = None,
 ) -> ImportMappingProposalResponse:
     file_bytes = await file.read()
     if not file_bytes:
@@ -327,23 +338,25 @@ async def generate_mapping_proposal(
             "monthly_aggregate": monthly_aggregate,
         }
 
+    storage_payload: dict[str, Any] = {
+        "source_columns": source_columns,
+        "sample_rows": sample_rows,
+        "all_rows": all_rows,
+        "parse_options": parse_options,
+    }
+    if archived_file:
+        storage_payload[ARCHIVED_FILE_KEY] = archived_file
+
     import_session = ImportSession(
         owner_user_id=user_id,
+        organization_id=organization_id,
         original_file_name=file_name,
         file_type="xlsx" if lower.endswith((".xlsx", ".xls")) else "csv",
         status=ImportStatus.mapped,
         total_rows=int(len(all_rows)),
         llm_model=guessed_by_model,
         llm_prompt_version=PROMPT_VERSION,
-        storage_path=json.dumps(
-            {
-                "source_columns": source_columns,
-                "sample_rows": sample_rows,
-                "all_rows": all_rows,
-                "parse_options": parse_options,
-            },
-            ensure_ascii=False,
-        ),
+        storage_path=json.dumps(storage_payload, ensure_ascii=False),
     )
     db.add(import_session)
     await db.flush()
@@ -353,6 +366,7 @@ async def generate_mapping_proposal(
             ImportColumnMapping(
                 import_session_id=import_session.id,
                 owner_user_id=user_id,
+                organization_id=organization_id,
                 source_column_name=proposal.source_column_name,
                 target_field_name=proposal.target_field_name,
                 guessed_confidence=proposal.guessed_confidence,
@@ -402,14 +416,14 @@ async def generate_mapping_proposal(
 
 
 @router.get("/templates", response_model=list[ImportTemplatePreset])
-async def list_import_templates(_: UserContext = Depends(ensure_profile)) -> list[ImportTemplatePreset]:
+async def list_import_templates(_: MembershipContext = Depends(get_current_membership)) -> list[ImportTemplatePreset]:
     return [ImportTemplatePreset.model_validate(t) for t in IMPORT_TEMPLATE_PRESETS]
 
 
 @router.post("/inspect", response_model=ImportInspectResponse)
 async def inspect_spreadsheet(
     file: UploadFile = File(...),
-    _: UserContext = Depends(ensure_profile),
+    _: MembershipContext = Depends(require_writer),
 ) -> ImportInspectResponse:
     file_bytes = await file.read()
     if not file_bytes:
@@ -443,12 +457,13 @@ async def guess_mapping(
     skip_rows_before_header: int = Form(0),
     unpivot_month_columns: str = Form("false"),
     monthly_aggregate: str = Form("mean"),
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> ImportMappingProposalResponse:
     logger.info(
-        "import_guess_request user_id=%s file_name=%s sheet_name=%s sheet_names=%s header_row_1based=%d skip_rows_before_header=%d unpivot_month_columns=%s monthly_aggregate=%s",
-        user.user_id,
+        "import_guess_request user_id=%s organization_id=%s file_name=%s sheet_name=%s sheet_names=%s header_row_1based=%d skip_rows_before_header=%d unpivot_month_columns=%s monthly_aggregate=%s",
+        membership.user_id,
+        membership.organization_id,
         file.filename or "uploaded-file",
         sheet_name,
         sheet_names,
@@ -460,7 +475,8 @@ async def guess_mapping(
     try:
         return await generate_mapping_proposal(
             db=db,
-            user_id=user.user_id,
+            user_id=membership.user_id,
+            organization_id=membership.organization_id,
             file=file,
             sheet_name=sheet_name,
             sheet_names=sheet_names,
@@ -468,6 +484,7 @@ async def guess_mapping(
             skip_rows_before_header=skip_rows_before_header,
             unpivot_month_columns=_form_bool(unpivot_month_columns),
             monthly_aggregate=monthly_aggregate,
+            archived_file=await _archive_upload(membership.user_id, file),
         )
     except ValueError as exc:
         raise HTTPException(
@@ -485,7 +502,7 @@ async def guess_mapping_batch(
     skip_rows_before_header: int = Form(0),
     unpivot_month_columns: str = Form("false"),
     monthly_aggregate: str = Form("mean"),
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> ImportMappingProposalBatchResponse:
     try:
@@ -497,10 +514,12 @@ async def guess_mapping_batch(
 
         all_items: list[SheetMappingProposalItem] = []
         total_rows = 0
+        archived_file = await _archive_upload(membership.user_id, file)
         for single_sheet in normalized:
             proposal = await generate_mapping_proposal(
                 db=db,
-                user_id=user.user_id,
+                user_id=membership.user_id,
+                organization_id=membership.organization_id,
                 file=UploadFile(
                     file=io.BytesIO(await file.read()),
                     filename=file.filename,
@@ -512,6 +531,7 @@ async def guess_mapping_batch(
                 skip_rows_before_header=skip_rows_before_header,
                 unpivot_month_columns=_form_bool(unpivot_month_columns),
                 monthly_aggregate=monthly_aggregate,
+                archived_file=archived_file,
             )
             total_rows += proposal.total_rows
             all_items.append(SheetMappingProposalItem(sheet_name=single_sheet or "0", proposal=proposal))
@@ -519,7 +539,7 @@ async def guess_mapping_batch(
 
         return ImportMappingProposalBatchResponse(
             file_name=file.filename or "uploaded-file",
-            owner_user_id=user.user_id,
+            owner_user_id=membership.user_id,
             sheets=all_items,
             total_rows=total_rows,
         )
@@ -533,24 +553,24 @@ async def guess_mapping_batch(
 @router.post("/confirm-mapping", response_model=ImportExecuteResponse)
 async def confirm_mapping(
     payload: ImportMappingConfirmationRequest,
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> ImportExecuteResponse:
-    if payload.owner_user_id != user.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only confirm your own import sessions.",
-        )
-
     logger.info(
-        "import_confirm_request session_id=%s owner_user_id=%s mapping_items=%d sheet_overrides=%d",
+        "import_confirm_request session_id=%s user_id=%s organization_id=%s mapping_items=%d sheet_overrides=%d",
         payload.session_id,
-        payload.owner_user_id,
+        membership.user_id,
+        membership.organization_id,
         len(payload.mapping),
         len(payload.sheet_overrides),
     )
     try:
-        return await confirm_mapping_and_import(db=db, payload=payload)
+        return await confirm_mapping_and_import(
+            db=db,
+            payload=payload,
+            user_id=membership.user_id,
+            organization_id=membership.organization_id,
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -561,27 +581,23 @@ async def confirm_mapping(
 @router.post("/confirm-mapping-batch", response_model=ImportExecuteBatchResponse)
 async def confirm_mapping_batch(
     payload: ImportMappingConfirmationBatchRequest,
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> ImportExecuteBatchResponse:
-    if payload.owner_user_id != user.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only confirm your own import sessions.",
-        )
-
+    # Merge-only: rows update/create contracts; nothing absent from the file is deleted, because
+    # the portfolio is shared by the whole organization. A "replace" mode needs an admin-only
+    # dry-run preview and is intentionally not offered here.
     results: list[SheetImportExecuteItem] = []
     total_rows = 0
     valid_rows = 0
     invalid_rows = 0
     imported_rows = 0
+    ambiguous_rows = 0
     errors_preview: list[dict[str, Any]] = []
-    contract_ids_to_keep: set[str] = set()
 
     for sheet_payload in payload.sheets:
         single_request = ImportMappingConfirmationRequest(
             session_id=sheet_payload.session_id,
-            owner_user_id=payload.owner_user_id,
             mapping=sheet_payload.mapping,
             sheet_overrides=sheet_payload.sheet_overrides,
         )
@@ -589,8 +605,8 @@ async def confirm_mapping_batch(
             result = await confirm_mapping_and_import(
                 db=db,
                 payload=single_request,
-                apply_source_of_truth=False,
-                preserve_contract_ids=contract_ids_to_keep,
+                user_id=membership.user_id,
+                organization_id=membership.organization_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -598,22 +614,19 @@ async def confirm_mapping_batch(
         valid_rows += result.valid_rows
         invalid_rows += result.invalid_rows
         imported_rows += result.imported_rows
+        ambiguous_rows += result.ambiguous_rows
         errors_preview.extend(result.errors_preview or [])
         results.append(SheetImportExecuteItem(sheet_name=sheet_payload.sheet_name, result=result))
 
-    await apply_source_of_truth_contract_sync(
-        db,
-        owner_user_id=payload.owner_user_id,
-        keep_contract_ids=contract_ids_to_keep,
-    )
     await db.commit()
 
     return ImportExecuteBatchResponse(
-        owner_user_id=payload.owner_user_id,
+        owner_user_id=membership.user_id,
         total_rows=total_rows,
         valid_rows=valid_rows,
         invalid_rows=invalid_rows,
         imported_rows=imported_rows,
+        ambiguous_rows=ambiguous_rows,
         sheets=results,
         errors_preview=errors_preview[:10],
     )

@@ -1,11 +1,13 @@
 from pathlib import Path
 from io import BytesIO
 
+import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from app.main import app
 from app.services.import_processor import _to_json_safe
+from tests.conftest import set_membership
 
 _DEV_HEADERS = {
     "x-dev-user-id": "import-dedupe-user",
@@ -15,6 +17,13 @@ _DEV_HEADERS_NEW_USER = {
     "x-dev-user-id": "import-dedupe-user-2",
     "x-dev-user-email": "import-dedupe-user-2@billboardhub.test",
 }
+
+
+@pytest.fixture(autouse=True)
+def _fresh_organizations() -> None:
+    # Imports are merge-only now, so each test needs its own empty organization portfolio.
+    set_membership("import-dedupe-user")
+    set_membership("import-dedupe-user-2")
 
 
 def _run_import(
@@ -41,7 +50,6 @@ def _run_import(
     proposal = guess.json()
     payload = {
         "session_id": proposal["session_id"],
-        "owner_user_id": proposal["owner_user_id"],
         "mapping": [
             {
                 "source_column_name": m["source_column_name"],
@@ -236,7 +244,6 @@ def test_multisheet_import_with_sheet_override_per_row() -> None:
             )
         payload = {
             "session_id": proposal["session_id"],
-            "owner_user_id": proposal["owner_user_id"],
             "mapping": base_mapping,
             "sheet_overrides": [
                 {
@@ -309,7 +316,6 @@ def test_confirm_mapping_blocks_lp_contract_number_in_multisheet() -> None:
             headers=_DEV_HEADERS,
             json={
                 "session_id": proposal["session_id"],
-                "owner_user_id": proposal["owner_user_id"],
                 "mapping": forced_mapping,
             },
         )
@@ -351,7 +357,6 @@ def test_import_coerces_numeric_phone_to_string() -> None:
         proposal = guess.json()
         payload = {
             "session_id": proposal["session_id"],
-            "owner_user_id": proposal["owner_user_id"],
             "mapping": [
                 {
                     "source_column_name": m["source_column_name"],
@@ -404,7 +409,6 @@ def test_import_truncates_overlong_contact_phone() -> None:
         proposal = guess.json()
         payload = {
             "session_id": proposal["session_id"],
-            "owner_user_id": proposal["owner_user_id"],
             "mapping": [
                 {
                     "source_column_name": m["source_column_name"],
@@ -466,7 +470,6 @@ def test_import_truncates_overlong_contact_person_and_email() -> None:
         proposal = guess.json()
         payload = {
             "session_id": proposal["session_id"],
-            "owner_user_id": proposal["owner_user_id"],
             "mapping": [
                 {
                     "source_column_name": m["source_column_name"],
@@ -504,7 +507,7 @@ def test_import_truncates_overlong_contact_person_and_email() -> None:
         assert item["contact_email"] == long_email_value[:255]
 
 
-def test_reimport_source_of_truth_removes_contracts_missing_from_new_file() -> None:
+def test_reimport_is_merge_only_and_keeps_contracts_missing_from_new_file() -> None:
     csv_initial = (
         "Najemca,Miasto,Adres,Data_wygasniecia,Kod nośnika,Nazwa nośnika\n"
         "Klient A,Ełk,Kościuszki 1,2026-12-31,ELK-001,przy mrówce\n"
@@ -533,9 +536,9 @@ def test_reimport_source_of_truth_removes_contracts_missing_from_new_file() -> N
         listed_second = client.get("/contracts", headers=_DEV_HEADERS)
         assert listed_second.status_code == 200, listed_second.text
         items_second = listed_second.json()["items"]
-        assert len(items_second) == 1
-        assert items_second[0]["advertiser_name"] == "Klient A"
-        assert items_second[0]["asset_name"] == "przy mrówce"
+        # Shared organization data: a partial file must never delete contracts (no source-of-truth sync).
+        assert sorted(item["advertiser_name"] for item in items_second) == ["Klient A", "Klient B"]
+        assert {item["id"] for item in items_second} == {item["id"] for item in items_first}
 
 
 def test_reimport_keeps_photo_with_asset_name_matching() -> None:
@@ -660,7 +663,6 @@ def test_import_accepts_unresolved_valid_maps_shortlinks(monkeypatch: object) ->
         proposal = guess.json()
         payload = {
             "session_id": proposal["session_id"],
-            "owner_user_id": proposal["owner_user_id"],
             "mapping": [
                 {
                     "source_column_name": m["source_column_name"],
@@ -715,7 +717,6 @@ def test_import_parses_direct_gps_coordinate_pairs() -> None:
         proposal = guess.json()
         payload = {
             "session_id": proposal["session_id"],
-            "owner_user_id": proposal["owner_user_id"],
             "mapping": [
                 {
                     "source_column_name": m["source_column_name"],

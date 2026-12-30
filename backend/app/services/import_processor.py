@@ -359,30 +359,101 @@ def _register_contract_match_keys(
         bucket.append(contract)
 
 
+class AmbiguousContractMatch(Exception):
+    """More than one existing organization contract matches an import row and nothing breaks the tie."""
+
+    def __init__(self, match_key: tuple[str, str], candidate_count: int) -> None:
+        super().__init__(f"{match_key[0]}={match_key[1]} matches {candidate_count} contracts")
+        self.match_key = match_key
+        self.candidate_count = candidate_count
+
+
 def _pick_matching_existing_contract(
     *,
     existing_by_key: dict[tuple[str, str], list[Contract]],
     row_match_keys: list[tuple[str, str]],
     used_existing_contract_ids: set[str],
+    source_file_name: str | None = None,
+    source_row_number: int | None = None,
 ) -> Contract | None:
+    """Return the single existing contract matching the row, or None to create a new one.
+
+    Keys are tried in priority order. A key with exactly one unused candidate wins. With several
+    candidates, the contract last imported from the same file + row breaks the tie (re-import of
+    the same file); otherwise AmbiguousContractMatch is raised so the caller skips the row instead
+    of silently overwriting an arbitrary (possibly a colleague's) contract.
+    """
+    file_name = (source_file_name or "").strip()
     for match_key in row_match_keys:
-        for candidate in existing_by_key.get(match_key, []):
-            if candidate.id in used_existing_contract_ids:
-                continue
-            return candidate
+        candidates = [
+            candidate
+            for candidate in existing_by_key.get(match_key, [])
+            if candidate.id not in used_existing_contract_ids
+        ]
+        if len(candidates) == 1:
+            return candidates[0]
+        if len(candidates) > 1:
+            same_row = [
+                candidate
+                for candidate in candidates
+                if file_name
+                and (candidate.source_file_name or "").strip() == file_name
+                and candidate.source_row_number == source_row_number
+            ]
+            if len(same_row) == 1:
+                return same_row[0]
+            raise AmbiguousContractMatch(match_key, len(candidates))
     return None
 
 
-async def apply_source_of_truth_contract_sync(
-    db: AsyncSession,
+def _is_empty_import_value(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _merge_into_existing_contract(
+    contract: Contract,
+    normalized_payload: dict[str, Any],
     *,
-    owner_user_id: str,
-    keep_contract_ids: set[str],
+    advertiser_fallback_applied: bool,
 ) -> None:
-    delete_stmt = delete(Contract).where(Contract.owner_user_id == owner_user_id)
-    if keep_contract_ids:
-        delete_stmt = delete_stmt.where(~Contract.id.in_(keep_contract_ids))
-    await db.execute(delete_stmt)
+    """Merge a re-imported row into an existing contract without erasing data.
+
+    Empty cells (None / blank) never overwrite existing values, and auto-filled placeholders
+    (missing advertiser, placeholder expiry, default type/currency) never replace real values.
+    """
+    values: dict[str, Any] = {
+        "contract_number": normalized_payload.get("contract_number"),
+        "investment_name": normalized_payload.get("investment_name"),
+        "property_owner_name": normalized_payload.get("property_owner_name"),
+        "billboard_code": normalized_payload.get("billboard_code"),
+        "asset_name": _to_limited_text(normalized_payload.get("asset_name"), _ASSET_NAME_MAX_LEN),
+        "surface_size": normalized_payload.get("surface_size"),
+        "location_address": normalized_payload.get("location_address"),
+        "city": normalized_payload.get("city"),
+        "latitude": _to_decimal(normalized_payload.get("latitude")),
+        "longitude": _to_decimal(normalized_payload.get("longitude")),
+        "start_date": normalized_payload.get("start_date"),
+        "monthly_rent_net": _to_decimal(normalized_payload.get("monthly_rent_net")),
+        "monthly_rent_gross": _to_decimal(normalized_payload.get("monthly_rent_gross")),
+        "total_contract_value_net": _to_decimal(normalized_payload.get("total_contract_value_net")),
+        "currency": normalized_payload.get("currency"),
+        "vat_rate": _to_decimal(normalized_payload.get("vat_rate")),
+        "contact_person": _to_limited_text(normalized_payload.get("contact_person"), _CONTACT_PERSON_MAX_LEN),
+        "contact_phone": _to_limited_text(normalized_payload.get("contact_phone"), _CONTACT_PHONE_MAX_LEN),
+        "contact_email": _to_limited_text(normalized_payload.get("contact_email"), _CONTACT_EMAIL_MAX_LEN),
+        "notes": normalized_payload.get("notes"),
+        "gps_coordinates_raw": normalized_payload.get("gps_coordinates"),
+    }
+    if not advertiser_fallback_applied:
+        values["advertiser_name"] = normalized_payload.get("advertiser_name")
+    expiry = _to_date(normalized_payload.get("expiry_date"))
+    if expiry is not None and expiry != PLACEHOLDER_CONTRACT_EXPIRY:
+        values["expiry_date"] = expiry
+    if not _is_empty_import_value(normalized_payload.get("billboard_type")):
+        values["billboard_type"] = _coerce_billboard_type(normalized_payload.get("billboard_type"))
+    for attr, value in values.items():
+        if not _is_empty_import_value(value):
+            setattr(contract, attr, value)
 
 
 def _attempt_llm_row_repair(
@@ -431,18 +502,23 @@ async def confirm_mapping_and_import(
     db: AsyncSession,
     payload: ImportMappingConfirmationRequest,
     *,
-    apply_source_of_truth: bool = True,
-    preserve_contract_ids: set[str] | None = None,
+    user_id: str,
+    organization_id: str,
 ) -> ImportExecuteResponse:
+    """Merge-only import into the organization's shared portfolio.
+
+    Rows update their unique matching contract or create a new one; contracts absent from the
+    file are never deleted (a "replace" mode would need an admin-only dry-run preview first).
+    """
     session = await db.get(ImportSession, payload.session_id)
-    if session is None or session.owner_user_id != payload.owner_user_id:
+    if session is None or session.organization_id != organization_id:
         raise ValueError("Import session not found.")
 
     existing_mappings = (
         await db.execute(
             select(ImportColumnMapping).where(
                 ImportColumnMapping.import_session_id == payload.session_id,
-                ImportColumnMapping.owner_user_id == payload.owner_user_id,
+                ImportColumnMapping.organization_id == organization_id,
             )
         )
     ).scalars().all()
@@ -506,19 +582,17 @@ async def confirm_mapping_and_import(
     rows_without_dedupe_key = 0
     rows_matched_existing = 0
     rows_created_new = 0
+    ambiguous_rows = 0
     gps_values_total = 0
     gps_pair_resolved = 0
     gps_invalid_format = 0
     existing_contracts = (
-        await db.execute(select(Contract).where(Contract.owner_user_id == payload.owner_user_id))
+        await db.execute(select(Contract).where(Contract.organization_id == organization_id))
     ).scalars().all()
     existing_by_key: dict[tuple[str, str], list[Contract]] = {}
     used_existing_contract_ids: set[str] = set()
     for contract in existing_contracts:
         _register_contract_match_keys(existing_by_key, contract)
-    # In batch imports this must mutate the shared set passed from the caller,
-    # otherwise final source-of-truth sync can delete freshly imported rows.
-    contract_ids_to_keep = preserve_contract_ids if preserve_contract_ids is not None else set()
 
     mapped_target_fields = sorted(set(mapped_columns.values()))
     logger.info(
@@ -610,10 +684,33 @@ async def confirm_mapping_and_import(
                         {"field": "row", "reason": "Wiersz pominięty (suma częściowa, nagłówek grupy lub pusty klient)."}
                     )
 
+        existing_contract: Contract | None = None
+        if not validation_errors:
+            try:
+                existing_contract = _pick_matching_existing_contract(
+                    existing_by_key=existing_by_key,
+                    row_match_keys=_all_match_keys(normalized_payload),
+                    used_existing_contract_ids=used_existing_contract_ids,
+                    source_file_name=session.original_file_name,
+                    source_row_number=row_index,
+                )
+            except AmbiguousContractMatch as exc:
+                ambiguous_rows += 1
+                validation_errors.append(
+                    {
+                        "field": "row",
+                        "reason": (
+                            f"Wiersz pominięty: pasuje do {exc.candidate_count} istniejących umów "
+                            f"({exc.match_key[0]}). Popraw dane, aby dopasowanie było jednoznaczne."
+                        ),
+                    }
+                )
+
         row_status = ImportRowStatus.invalid if validation_errors else ImportRowStatus.valid
         import_row = ImportRow(
             import_session_id=session.id,
-            owner_user_id=session.owner_user_id,
+            owner_user_id=user_id,
+            organization_id=organization_id,
             source_row_number=row_index,
             raw_payload=_to_json_safe(raw_row),
             normalized_payload=_to_json_safe(normalized_payload),
@@ -640,56 +737,18 @@ async def confirm_mapping_and_import(
             dedupe_key_counts[key] += 1
         else:
             rows_without_dedupe_key += 1
-        row_match_keys = _all_match_keys(normalized_payload)
-        existing_contract = _pick_matching_existing_contract(
-            existing_by_key=existing_by_key,
-            row_match_keys=row_match_keys,
-            used_existing_contract_ids=used_existing_contract_ids,
-        )
 
         if existing_contract is not None:
             rows_matched_existing += 1
             existing_contract.source_file_name = session.original_file_name
             existing_contract.source_row_number = row_index
-            existing_contract.contract_number = normalized_payload.get("contract_number")
-            existing_contract.advertiser_name = normalized_payload.get("advertiser_name")
-            existing_contract.investment_name = normalized_payload.get("investment_name")
-            existing_contract.property_owner_name = normalized_payload.get("property_owner_name")
-            existing_contract.billboard_code = normalized_payload.get("billboard_code")
-            existing_contract.asset_name = _to_limited_text(
-                normalized_payload.get("asset_name"),
-                _ASSET_NAME_MAX_LEN,
+            _merge_into_existing_contract(
+                existing_contract,
+                normalized_payload,
+                advertiser_fallback_applied=advertiser_fallback_applied,
             )
-            existing_contract.billboard_type = _coerce_billboard_type(normalized_payload.get("billboard_type"))
-            existing_contract.surface_size = normalized_payload.get("surface_size")
-            existing_contract.location_address = normalized_payload.get("location_address")
-            existing_contract.city = normalized_payload.get("city")
-            existing_contract.latitude = _to_decimal(normalized_payload.get("latitude"))
-            existing_contract.longitude = _to_decimal(normalized_payload.get("longitude"))
-            existing_contract.start_date = normalized_payload.get("start_date")
-            existing_contract.expiry_date = _to_date(normalized_payload.get("expiry_date"))
-            existing_contract.monthly_rent_net = _to_decimal(normalized_payload.get("monthly_rent_net"))
-            existing_contract.monthly_rent_gross = _to_decimal(normalized_payload.get("monthly_rent_gross"))
-            existing_contract.total_contract_value_net = _to_decimal(normalized_payload.get("total_contract_value_net"))
-            existing_contract.currency = normalized_payload.get("currency") or "PLN"
-            existing_contract.vat_rate = _to_decimal(normalized_payload.get("vat_rate"))
-            existing_contract.contact_person = _to_limited_text(
-                normalized_payload.get("contact_person"),
-                _CONTACT_PERSON_MAX_LEN,
-            )
-            existing_contract.contact_phone = _to_limited_text(
-                normalized_payload.get("contact_phone"),
-                _CONTACT_PHONE_MAX_LEN,
-            )
-            existing_contract.contact_email = _to_limited_text(
-                normalized_payload.get("contact_email"),
-                _CONTACT_EMAIL_MAX_LEN,
-            )
-            existing_contract.notes = normalized_payload.get("notes")
-            existing_contract.gps_coordinates_raw = normalized_payload.get("gps_coordinates")
             contracts_to_update.append(existing_contract)
             used_existing_contract_ids.add(existing_contract.id)
-            contract_ids_to_keep.add(existing_contract.id)
             _register_contract_match_keys(existing_by_key, existing_contract)
             if advertiser_fallback_applied and len(invalid_preview) < 10:
                 invalid_preview.append(
@@ -707,7 +766,8 @@ async def confirm_mapping_and_import(
         else:
             rows_created_new += 1
             contract = Contract(
-                owner_user_id=session.owner_user_id,
+                owner_user_id=user_id,
+                organization_id=organization_id,
                 source_file_name=session.original_file_name,
                 source_row_number=row_index,
                 contract_number=normalized_payload.get("contract_number"),
@@ -784,7 +844,7 @@ async def confirm_mapping_and_import(
             "max_group_size": int(max(repeated_groups) if repeated_groups else 0),
         }
     logger.info(
-        "import_confirm_summary session_id=%s file_name=%s total_rows=%d valid_rows=%d invalid_rows=%d imported_rows=%d created=%d updated=%d rows_without_dedupe_key=%d llm_repairs_used=%d gps_values_total=%d gps_pair_resolved=%d gps_invalid_format=%d validation_top=%s dedupe_collisions=%s",
+        "import_confirm_summary session_id=%s file_name=%s total_rows=%d valid_rows=%d invalid_rows=%d imported_rows=%d created=%d updated=%d ambiguous=%d rows_without_dedupe_key=%d llm_repairs_used=%d gps_values_total=%d gps_pair_resolved=%d gps_invalid_format=%d validation_top=%s dedupe_collisions=%s",
         session.id,
         session.original_file_name,
         session.total_rows,
@@ -793,6 +853,7 @@ async def confirm_mapping_and_import(
         session.imported_rows,
         rows_created_new,
         rows_matched_existing,
+        ambiguous_rows,
         rows_without_dedupe_key,
         llm_repairs_used,
         gps_values_total,
@@ -803,20 +864,11 @@ async def confirm_mapping_and_import(
     )
 
     await db.flush()
-    for contract in contracts_to_create:
-        contract_ids_to_keep.add(contract.id)
-        _register_contract_match_keys(existing_by_key, contract)
-
-    if apply_source_of_truth:
-        await apply_source_of_truth_contract_sync(
-            db,
-            owner_user_id=session.owner_user_id,
-            keep_contract_ids=contract_ids_to_keep,
-        )
     if contracts_to_create:
         await compute_active_columns_for_contracts(
             db=db,
-            user_id=session.owner_user_id,
+            user_id=user_id,
+            organization_id=organization_id,
             contracts=contracts_to_create,
         )
 
@@ -829,5 +881,6 @@ async def confirm_mapping_and_import(
         valid_rows=session.valid_rows,
         invalid_rows=session.invalid_rows,
         imported_rows=session.imported_rows,
+        ambiguous_rows=ambiguous_rows,
         errors_preview=invalid_preview,
     )

@@ -8,9 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from supabase import create_client
 
 from app.constants import PLACEHOLDER_CONTRACT_EXPIRY
-from app.core.auth import UserContext, ensure_profile
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.membership import MembershipContext, get_current_membership, require_admin, require_writer
 from app.models.models import Contract, ContractCustomColumn, ContractCustomValue, ContractStatus
 from app.schemas.contracts_write import ContractCreateBody, ContractUpdateBody
 from app.schemas.imports import ContractCustomColumnItem, ContractCustomValueItem, ContractsListResponse
@@ -114,14 +114,27 @@ def _create_photo_url_for_contract(contract: Contract, *, signed_url_ttl_seconds
     return _extract_signed_url(signed) or contract.photo_url
 
 
+async def _get_org_contract(db: AsyncSession, membership: MembershipContext, contract_id: str) -> Contract:
+    result = await db.execute(
+        select(Contract).where(
+            Contract.id == contract_id,
+            Contract.organization_id == membership.organization_id,
+        )
+    )
+    contract = result.scalar_one_or_none()
+    if contract is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contract not found.")
+    return contract
+
+
 @router.get("", response_model=ContractsListResponse)
 async def list_contracts(
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(get_current_membership),
     db: AsyncSession = Depends(get_db),
 ) -> ContractsListResponse:
     contracts_result = await db.execute(
         select(Contract)
-        .where(Contract.owner_user_id == user.user_id)
+        .where(Contract.organization_id == membership.organization_id)
         .order_by(Contract.expiry_date.asc())
         .limit(500)
     )
@@ -130,7 +143,7 @@ async def list_contracts(
     columns_result = await db.execute(
         select(ContractCustomColumn)
         .where(
-            ContractCustomColumn.owner_user_id == user.user_id,
+            ContractCustomColumn.organization_id == membership.organization_id,
             ContractCustomColumn.is_active.is_(True),
         )
         .order_by(ContractCustomColumn.created_at.asc())
@@ -139,7 +152,7 @@ async def list_contracts(
 
     values_result = await db.execute(
         select(ContractCustomValue).where(
-            ContractCustomValue.owner_user_id == user.user_id,
+            ContractCustomValue.organization_id == membership.organization_id,
         )
     )
     values = values_result.scalars().all()
@@ -186,12 +199,14 @@ async def list_contracts(
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_contract(
     body: ContractCreateBody,
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object | None]:
     expiry = _resolve_create_expiry(body)
     contract = Contract(
-        owner_user_id=user.user_id,
+        # Tenant columns are always set server-side; the body schema has no such fields.
+        owner_user_id=membership.user_id,
+        organization_id=membership.organization_id,
         advertiser_name=body.advertiser_name.strip(),
         contract_number=body.contract_number.strip() if body.contract_number else None,
         billboard_code=body.billboard_code.strip() if body.billboard_code else None,
@@ -220,18 +235,10 @@ async def create_contract(
 async def update_contract(
     contract_id: str,
     body: ContractUpdateBody,
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object | None]:
-    result = await db.execute(
-        select(Contract).where(
-            Contract.id == contract_id,
-            Contract.owner_user_id == user.user_id,
-        )
-    )
-    contract = result.scalar_one_or_none()
-    if contract is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contract not found.")
+    contract = await _get_org_contract(db, membership, contract_id)
 
     updates = body.model_dump(exclude_unset=True)
 
@@ -290,13 +297,13 @@ async def update_contract(
 @router.delete("/{contract_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_contract(
     contract_id: str,
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     result = await db.execute(
         delete(Contract).where(
             Contract.id == contract_id,
-            Contract.owner_user_id == user.user_id,
+            Contract.organization_id == membership.organization_id,
         )
     )
     await db.commit()
@@ -307,10 +314,11 @@ async def delete_contract(
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_all_contracts(
-    user: UserContext = Depends(ensure_profile),
+    # Wipes the whole organization's portfolio (colleagues' contracts too), so admins only.
+    membership: MembershipContext = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    await db.execute(delete(Contract).where(Contract.owner_user_id == user.user_id))
+    await db.execute(delete(Contract).where(Contract.organization_id == membership.organization_id))
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -321,18 +329,10 @@ async def upload_contract_photo(
     photo: UploadFile = File(...),
     width: int = Form(...),
     height: int = Form(...),
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    result = await db.execute(
-        select(Contract).where(
-            Contract.id == contract_id,
-            Contract.owner_user_id == user.user_id,
-        )
-    )
-    contract = result.scalar_one_or_none()
-    if contract is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contract not found.")
+    contract = await _get_org_contract(db, membership, contract_id)
 
     settings = get_settings()
     if width <= 0 or height <= 0:
@@ -359,7 +359,7 @@ async def upload_contract_photo(
     ext = Path(photo.filename or "photo.jpg").suffix.lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
         ext = ".jpg"
-    object_path = f"{user.user_id}/{contract.id}/photo-{int(datetime.now(UTC).timestamp())}{ext}"
+    object_path = f"{membership.user_id}/{contract.id}/photo-{int(datetime.now(UTC).timestamp())}{ext}"
 
     storage = _supabase_storage_client()
     if contract.photo_path:
@@ -384,18 +384,10 @@ async def upload_contract_photo(
 @router.delete("/{contract_id}/photo", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_contract_photo(
     contract_id: str,
-    user: UserContext = Depends(ensure_profile),
+    membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    result = await db.execute(
-        select(Contract).where(
-            Contract.id == contract_id,
-            Contract.owner_user_id == user.user_id,
-        )
-    )
-    contract = result.scalar_one_or_none()
-    if contract is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contract not found.")
+    contract = await _get_org_contract(db, membership, contract_id)
     if contract.photo_path:
         settings = get_settings()
         storage = _supabase_storage_client()

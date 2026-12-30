@@ -12,7 +12,7 @@ type StatsHeaderData = {
 };
 
 export function StatsHeader({ data }: { data?: StatsHeaderData }) {
-  const s = data ?? stats();
+  const s: StatsHeaderData = data ?? stats();
   const monthlyValue =
     typeof s.monthlyValue === "number"
       ? s.monthlyValue

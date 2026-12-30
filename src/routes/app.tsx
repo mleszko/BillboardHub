@@ -42,6 +42,8 @@ import { getBillboards, useBillboards } from "@/lib/data-store";
 import { requireSessionForAppRoute } from "@/lib/require-session";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
+import { useOrgMembership } from "@/hooks/use-org-membership";
+import { apiErrorMessage } from "@/lib/api-errors";
 
 const TEMPLATE_HREF =
   "data:text/csv;charset=utf-8,Kod,Miasto,Adres,Klient,Cena_mies_PLN,Data_poczatku,Data_wygasniecia,Typ,Rozmiar%0ABIA-001,Bia%C5%82ystok,al.%20Jana%20Paw%C5%82a%20II%2057,Biedronka,8400,2024-09-01,2026-09-01,LED,12x4%20m";
@@ -74,7 +76,7 @@ type ContractItem = {
   city: string | null;
   location_address: string | null;
   surface_size?: string | null;
-  start_date?: string | null;
+  start_date: string | null;
   expiry_date: string;
   expiry_unknown?: boolean;
   contract_status: string;
@@ -149,6 +151,7 @@ function AppPage() {
     null,
   );
   const canCallProtectedApi = useProtectedApiReady();
+  const { canWrite } = useOrgMembership();
 
   const loadContractsFromApi = async () => {
     try {
@@ -157,8 +160,7 @@ function AppPage() {
         headers: await getBackendAuthHeaders(),
       });
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || "Nie udało się pobrać kontraktów.");
+        throw new Error(await apiErrorMessage(response, "Nie udało się pobrać kontraktów."));
       }
       const payload = (await response.json()) as ContractsResponse;
       setAll(payload.items ?? []);
@@ -395,7 +397,7 @@ function AppPage() {
   if (ready && dashboardRows.length === 0) {
     return (
       <AppShell title="Witaj w BillboardHub" subtitle="Zacznij od zaimportowania portfela">
-        <OnboardingScreen />
+        <OnboardingScreen canWrite={demo || canWrite} />
       </AppShell>
     );
   }
@@ -501,20 +503,22 @@ function AppPage() {
         title="Umowy"
         subtitle="Stabilny rdzeń — wszystkie aktywne kontrakty"
         actions={
-          <div className="flex items-center gap-2">
-            <Button size="sm" className="gap-1.5" onClick={openNewContract}>
-              <Plus className="h-4 w-4" />
-              <span className="hidden sm:inline">Nowy billboard</span>
-            </Button>
-            <Button asChild size="sm" variant="outline" className="gap-1.5">
-              <Link to="/import">
-                <FileSpreadsheet className="h-4 w-4" />
-                <span className="hidden sm:inline">
-                  {demo ? "Załaduj demo plik" : "Importuj Excel"}
-                </span>
-              </Link>
-            </Button>
-          </div>
+          canWrite ? (
+            <div className="flex items-center gap-2">
+              <Button size="sm" className="gap-1.5" onClick={openNewContract}>
+                <Plus className="h-4 w-4" />
+                <span className="hidden sm:inline">Nowy billboard</span>
+              </Button>
+              <Button asChild size="sm" variant="outline" className="gap-1.5">
+                <Link to="/import">
+                  <FileSpreadsheet className="h-4 w-4" />
+                  <span className="hidden sm:inline">
+                    {demo ? "Załaduj demo plik" : "Importuj Excel"}
+                  </span>
+                </Link>
+              </Button>
+            </div>
+          ) : undefined
         }
       >
         <div className="mx-auto w-full max-w-6xl space-y-8 px-4 py-8 md:px-8 md:py-10">
@@ -613,7 +617,7 @@ function AppPage() {
                           {formatPLN(b.monthlyRentNet || 0)}
                         </span>
                       </div>
-                      {(!demo || b.id.startsWith("local-")) && (
+                      {(demo ? b.id.startsWith("local-") : canWrite) && (
                         <div className="mt-2 flex justify-end">
                           <Button
                             type="button"
@@ -716,7 +720,7 @@ function AppPage() {
                           <StatusBadge status={b.badgeStatus} />
                         </td>
                         <td className="px-4 py-3 text-right">
-                          {(!demo || b.id.startsWith("local-")) && (
+                          {(demo ? b.id.startsWith("local-") : canWrite) && (
                             <Button
                               type="button"
                               variant="ghost"
@@ -751,7 +755,7 @@ function AppPage() {
   );
 }
 
-function OnboardingScreen() {
+function OnboardingScreen({ canWrite }: { canWrite: boolean }) {
   return (
     <div className="mx-auto flex min-h-[calc(100vh-8rem)] w-full max-w-2xl flex-col items-center justify-center px-6 py-16 text-center">
       <div className="mb-6 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
@@ -764,13 +768,20 @@ function OnboardingScreen() {
       </p>
 
       <div className="mt-10 flex w-full max-w-sm flex-col items-stretch gap-3">
-        <Button asChild size="lg" className="h-12 gap-2 text-base">
-          <Link to="/import">
-            <FileSpreadsheet className="h-5 w-5" />
-            Importuj dane z Excela
-            <ArrowRight className="h-4 w-4" />
-          </Link>
-        </Button>
+        {canWrite ? (
+          <Button asChild size="lg" className="h-12 gap-2 text-base">
+            <Link to="/import">
+              <FileSpreadsheet className="h-5 w-5" />
+              Importuj dane z Excela
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          </Button>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Masz dostęp tylko do odczytu — import może wykonać członek lub administrator
+            organizacji.
+          </p>
+        )}
         <a
           href={TEMPLATE_HREF}
           download="billboardhub_szablon.csv"
@@ -782,7 +793,7 @@ function OnboardingScreen() {
       </div>
 
       <p className="mt-12 text-xs text-muted-foreground">
-        Twoje dane są oddzielone od trybu demo — tu zobaczysz wyłącznie to, co sam wgrasz.
+        Dane organizacji są wspólne dla jej członków i oddzielone od trybu demo.
       </p>
     </div>
   );

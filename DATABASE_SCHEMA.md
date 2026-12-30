@@ -7,7 +7,11 @@ Design priorities: **Auth Mode stability**, auditability of imports, and strict 
 
 - Supabase Auth remains the source of truth for authentication (`auth.users`).
 - Application data lives in `public` schema and references `auth.users.id`.
-- Every business row is scoped by `owner_user_id` (single-tenant-per-user baseline, extensible later).
+- Business data is shared per organization: every table with `owner_user_id` also has `organization_id`
+  (FK `fk_<table>_organization_id` → `organizations.id`, index `ix_<table>_organization_id`), and the API
+  filters by the caller's `organization_id` (section 3.10). `owner_user_id` now means "created by".
+  Exception: Hubert conversations/messages are private (filtered by `owner_user_id` AND `organization_id`).
+  Existing rows are filled by `scripts/backfill_organizations.py`; Alembic `0003` makes the column NOT NULL (section 3.11).
 - AI import flow is fully traceable: upload -> guessed mapping -> user-confirmed mapping -> imported rows.
 - Demo features are isolated in dedicated tables and can be disabled by mode.
 
@@ -316,6 +320,108 @@ Indexes:
 
 ---
 
+## 3.10 `organizations`, `organization_members`, `organization_invites`
+
+Company accounts with roles (`admin` / `member` / `viewer`, stored as `VARCHAR(20)` + CHECK, not a native enum).
+
+```sql
+CREATE TABLE organizations (
+  id VARCHAR(36) PRIMARY KEY,
+  name VARCHAR(200) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE organization_members (
+  id VARCHAR(36) PRIMARY KEY,
+  organization_id VARCHAR(36) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  user_id VARCHAR(64) NOT NULL,           -- profiles.user_id / auth.users.id
+  role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+  created_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uq_organization_members_user_id UNIQUE (user_id)  -- v1: one organization per user
+);
+
+CREATE TABLE organization_invites (
+  id VARCHAR(36) PRIMARY KEY,
+  organization_id VARCHAR(36) NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  email VARCHAR(320) NOT NULL,
+  role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+  token_hash VARCHAR(64) NOT NULL UNIQUE,  -- SHA-256 hex; the plain token is never stored
+  expires_at TIMESTAMPTZ NOT NULL,
+  accepted_at TIMESTAMPTZ,
+  created_by_user_id VARCHAR(64) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+```
+
+Indexes: `ix_organization_members_organization_id`, `ix_organization_invites_organization_id`, `ix_organization_invites_email`.
+
+The all-zero UUID is reserved for the sealed legacy archive. CHECK constraints on both
+`organization_members` and `organization_invites` disallow that organization. The initial
+`--keep-user-id` backfill gives only the selected profile an admin membership in the named company;
+all other owners' rows go to the archive without deleting Auth users or granting them access.
+
+API: `GET /org/me` returns `{user_id, role, organization: {id, name, created_at}}`, or 404 without a membership.
+Backend dependencies (`app.core.membership`):
+
+- `get_current_membership`: any role, used for reads. Returns 403 with a `not_a_member: …` detail without a membership.
+- `require_writer` (`admin`, `member`): all writes (contracts, photos, custom columns, imports). A viewer gets 403 `read_only: …`.
+- `require_admin`: `DELETE /contracts` (delete the whole organization portfolio).
+- `require_role(*roles)`: generic factory for the above.
+
+Access rules:
+
+- All `/contracts`, `/contracts/custom-columns` and `/imports` queries filter by `organization_id`.
+- Writes set `owner_user_id` (current user) and `organization_id` server-side. Client-sent values are ignored.
+- Hubert (`POST /hubert/ask`) is open to every role, including viewer. Its portfolio context is organization-wide.
+  Conversations are private: a foreign `conversation_id` returns 404.
+
+Invites: when a logged-in user has no membership, the first request auto-accepts the newest invite where:
+
+- the e-mail matches case-insensitively (the e-mail comes from the verified Supabase token);
+- it is not yet accepted;
+- it is not expired.
+
+It creates the membership with the invite role and sets `accepted_at`. Invites/memberships are created by
+`scripts/add_org_member.py` (see `backend/scripts/README.md`, section 4).
+
+Import is merge-only. Rows from an import update/create contracts in the organization, and nothing is deleted.
+The ex-"source of truth" sync that deleted contracts missing from the file was removed. A future "replace" mode must be
+admin-only with a dry-run preview. Re-import rules:
+
+- Empty cells / placeholders never overwrite existing values.
+- A row matching several contracts on its strongest key is skipped and reported (`ambiguous_rows`).
+  Exception: one of them was imported from the same file + row number.
+
+---
+
+## 3.11 Migrations (Alembic)
+
+`backend/alembic.ini` + `backend/migrations/` (async, URL from `DATABASE_URL`; override with `alembic -x dburl=...`).
+
+- `0001` baseline = schema on `main` before organizations. Only fresh databases run it; existing ones are stamped.
+- `0002` expand = the organization tables + nullable `organization_id` columns, archive constraints
+  and PostgreSQL RLS on all application tables and the version table.
+- `0003` enforce = `organization_id NOT NULL` on the 8 tenant tables. It refuses to run (clear error, nothing changed)
+  while any row has `organization_id IS NULL`. The ORM models match `0003`.
+
+PostgreSQL startup **does not run DDL**. It refuses to start if any application table is missing
+or lacks RLS. Only local SQLite retains `create_all` and legacy ALTERs.
+For an existing, unversioned Supabase database confirmed to match `0001`, once:
+
+```bash
+cd backend
+alembic stamp 0001        # "this DB already has the baseline"
+alembic upgrade 0002      # stop before 0003 to assign existing rows
+alembic current           # expect 0002
+```
+
+For a fresh empty database, use `alembic upgrade head` instead of stamping it.
+For an existing portfolio, back up **before** the commands above, then follow the scoped
+[release procedure](backend/scripts/README.md#4-organizacje-dodanie-użytkownika-i-kolejność-wdrożenia).
+Run `alembic check` only at head, after `0003`.
+
+---
+
 ## 4) Target Fields for AI Mapping (Canonical Import Schema)
 
 The LLM Guesser should map source columns into this canonical field set:
@@ -341,14 +447,12 @@ Any unknown or unmapped source columns should remain in `raw_payload` for audit.
 
 ---
 
-## 5) RLS Policy Direction (Implementation Phase)
+## 5) PostgreSQL access
 
-Planned Row-Level Security strategy:
-
-- Enable RLS on all `public` tables.
-- Policy baseline: `owner_user_id = auth.uid()` for select/insert/update/delete.
-- `profiles` uses `user_id = auth.uid()`.
-- Hubert tables (`hubert_*`) can be additionally constrained by mode-specific checks in backend service layer.
+FastAPI connects with a trusted server-side role that owns the tables or bypasses RLS.
+The browser uses Supabase Auth, **not** direct Data API access to application tables.
+`0002` enables RLS without creating client policies. Review any pre-existing policies separately:
+enabling RLS does not remove them. Organization and private conversation checks are enforced by FastAPI.
 
 ---
 
@@ -366,6 +470,7 @@ Planned Row-Level Security strategy:
 
 ## 7) Open Decisions for Next Step
 
-- Whether to support team accounts (organization/workspace) in v1 or post-v1.
+- Team accounts: queries are organization-scoped (section 3.10). Still open: invite/member management UI, import "replace" mode
+  (admin-only, dry-run preview).
 - Whether geospatial indexing (PostGIS) is needed now or in demo phase.
 - Whether contract financials should split into separate normalized value tables.

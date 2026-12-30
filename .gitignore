@@ -48,3 +48,8 @@ billboardhub.db
 
 # Client / local spreadsheets — never commit real portfolio files
 *.xlsx
+
+# Export/backup script outputs and client -> owner mapping (contains tenant IDs)
+backend/exports/
+backend/backups/
+backend/scripts/clients.json
