@@ -157,6 +157,9 @@ Supabase. Zaproszenia dla kolejnych pracowników twórz dopiero po zakończeniu 
    `VITE_BACKEND_URL` i wyłączone `ALLOW_DEV_AUTH_HEADERS`. **Nie uruchamiaj DEV na danych PROD**.
    Wyłącz lub odseparuj stare usługi DEV przed zmianą schematu. Push na `main` może automatycznie
    wdrożyć DEV, a na `prod` — PROD. Sprawdź, czy Railway i GitHub Actions nie wdrażają podwójnie.
+   Joby DEV w `deploy.yml` są wyłączone do czasu odseparowania środowiska; job Railway PROD jest
+   wyłączony, ponieważ wdraża go integracja Railway z GitHubem. Przed ponownym włączeniem DEV
+   sprawdź konfigurację obu usług oraz wszystkich uruchamianych ręcznie workflow.
 2. Po zgodzie na wdrożenie w Supabase wyłącz „Allow new users to sign up”, zostaw potwierdzanie e-maila.
    Sprawdź wybrane konto administratora. Wstrzymaj zapisy ze wszystkich starych instancji,
    zrób aktualny backup bazy i Storage (sekcja 2). Sprawdź istniejące polityki RLS.

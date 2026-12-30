@@ -18,7 +18,8 @@ jobs:
     name: Deploy backend to Railway (DEV)
     runs-on: ubuntu-latest
     environment: dev
-    if: ${{ (github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'dev') }}
+    # DEV is disabled until it no longer points at production data.
+    if: ${{ false }}
     defaults:
       run:
         working-directory: backend
@@ -51,7 +52,8 @@ jobs:
     name: Deploy backend to Railway (PROD)
     runs-on: ubuntu-latest
     environment: production
-    if: ${{ (github.event_name == 'push' && github.ref_name == 'prod') || (github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'prod') }}
+    # Railway's GitHub integration deploys PROD; avoid a second CLI deployment.
+    if: ${{ false }}
     defaults:
       run:
         working-directory: backend
@@ -84,7 +86,8 @@ jobs:
     name: Deploy frontend to Vercel (DEV)
     runs-on: ubuntu-latest
     environment: dev
-    if: ${{ (github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'dev') }}
+    # DEV is disabled until it no longer points at production data.
+    if: ${{ false }}
     env:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
