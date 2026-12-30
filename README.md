@@ -144,6 +144,10 @@ The bootstrap script ensures:
 - `backend/.venv/bin/python` exists and is executable in agent environments
 - backend Python dependencies are installed from `backend/requirements.txt`
 
+### Supabase MCP for AI agents
+
+`/.mcp.json` registers the hosted Supabase MCP server for GitHub Copilot agents. It is scoped to the BillboardHub project, runs SQL as a read-only Postgres user (`read_only=true`), and only exposes the `database`, `debugging`, and `docs` tool groups. It contains no credentials: on first use, choose **Authenticate** for the `supabase` server and sign in to a Supabase account with access to the project. To allow writes, remove `read_only=true` from the URL only for a deliberate, supervised session.
+
 ## Environment Setup
 
 ### Backend (`backend/.env`)
