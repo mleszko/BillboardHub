@@ -4,24 +4,20 @@ import { StatusBadge } from "./StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { MapPin, Ruler, Calendar, ExternalLink, FileText } from "lucide-react";
+import { MapPin, Ruler, Calendar, ExternalLink, FileText, Camera } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
 import { format } from "date-fns";
 import { useEffect, useState } from "react";
+import { streetViewUrl } from "@/lib/street-view";
+import { LocationAssessmentPanel } from "./LocationAssessmentPanel";
+import { formatRent } from "@/lib/location-assessment";
+import { isDemoMode } from "@/lib/demo";
 
 interface Props {
   billboard: Billboard | null;
   open: boolean;
   onOpenChange: (v: boolean) => void;
   variant?: "sheet" | "dialog";
-}
-
-function formatPLN(value: number) {
-  return new Intl.NumberFormat("pl-PL", {
-    style: "currency",
-    currency: "PLN",
-    maximumFractionDigits: 0,
-  }).format(value);
 }
 
 function DetailImage({ billboard }: { billboard: Billboard }) {
@@ -68,6 +64,7 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
         )
       : 365;
   const progress = days !== null ? Math.max(0, Math.min(100, (days / totalDays) * 100)) : 0;
+  const panoramaUrl = streetViewUrl(billboard.lat, billboard.lng, billboard.coordinateSource);
 
   const content = (
     <div className="flex h-full flex-col">
@@ -76,7 +73,7 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
         {billboard.creativePhoto && (
           <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
         )}
-        <div className="absolute bottom-3 left-4 right-4">
+        <div className="absolute bottom-3 left-4 right-4 rounded-md bg-black/60 px-3 py-2">
           <StatusBadge status={billboard.status} className="bg-white/90 backdrop-blur" />
           <h2 className="mt-2 text-lg font-semibold text-white">
             {billboard.code} · {billboard.type}
@@ -91,16 +88,19 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
             icon={MapPin}
             label="Lokalizacja"
             value={`${billboard.city}`}
-            sub={billboard.address}
+            sub={`${billboard.address}${billboard.coordinateSource === "approximate" ? " · Pozycja przybliżona" : ""}`}
           />
           <Stat icon={Ruler} label="Format" value={billboard.size} sub={billboard.type} />
           <Stat
             icon={Calendar}
-            label="Cena / mies."
+            label="Najem netto / mies."
             value={
               billboard.monthlyPriceKnown === false
                 ? "Niedostępna"
-                : formatPLN(billboard.monthlyPrice)
+                : formatRent(
+                    billboard.monthlyPrice,
+                    billboard.currency ?? (isDemoMode() ? "PLN" : undefined),
+                  )
             }
           />
         </div>
@@ -128,6 +128,40 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
             </div>
           </div>
         ) : null}
+
+        {open && (
+          <LocationAssessmentPanel
+            key={`${billboard.id}:${billboard.lat}:${billboard.lng}`}
+            contractId={billboard.id}
+            exactLocation={panoramaUrl !== null}
+          />
+        )}
+
+        <div className="space-y-2 rounded-lg border bg-card p-4">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <Camera className="h-4 w-4" />
+            Street View
+          </div>
+          {panoramaUrl ? (
+            <>
+              <Button asChild variant="outline" className="w-full gap-2">
+                <a href={panoramaUrl} target="_blank" rel="noopener noreferrer">
+                  Otwórz w Google Street View
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Link przekazuje współrzędne do Google. Dostępność i data panoramy zależą od Google;
+                zdjęcie nie potwierdza aktualnej widoczności nośnika.
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Uzupełnij dokładne współrzędne nośnika. Przybliżona pozycja na mapie nie wystarcza do
+              Street View.
+            </p>
+          )}
+        </div>
 
         <div className="grid grid-cols-1 gap-2">
           <Button asChild className="w-full justify-start gap-2" variant="default">

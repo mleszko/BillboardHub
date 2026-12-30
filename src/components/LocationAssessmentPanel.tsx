@@ -1,0 +1,259 @@
+import { useEffect, useState } from "react";
+import { LoaderCircle, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useOrgMembership } from "@/hooks/use-org-membership";
+import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
+import { getBackendAuthHeadersOrThrow } from "@/lib/backend-auth";
+import { apiErrorMessage } from "@/lib/api-errors";
+import { isDemoMode } from "@/lib/demo";
+import {
+  formatRent,
+  locationAssessmentSchema,
+  type LocationAssessment,
+} from "@/lib/location-assessment";
+
+const API_BASE_URL =
+  (import.meta.env.VITE_BACKEND_URL as string | undefined)?.replace(/\/$/, "") ||
+  "http://localhost:8000";
+
+export function LocationAssessmentPanel({
+  contractId,
+  exactLocation,
+}: {
+  contractId: string;
+  exactLocation: boolean;
+}) {
+  const [assessment, setAssessment] = useState<LocationAssessment | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const apiReady = useProtectedApiReady();
+  const { role } = useOrgMembership();
+  const demo = isDemoMode();
+  const canGenerate = role === "admin" || role === "member";
+
+  useEffect(() => {
+    if (demo || !apiReady) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    const load = async () => {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/contracts/${contractId}/location-assessment`,
+          {
+            headers: await getBackendAuthHeadersOrThrow(),
+            signal: controller.signal,
+          },
+        );
+        if (!response.ok) {
+          throw new Error(
+            await apiErrorMessage(response, "Nie udało się pobrać oceny lokalizacji."),
+          );
+        }
+        const parsed = locationAssessmentSchema.safeParse(await response.json());
+        if (!parsed.success) throw new Error("Backend zwrócił nieprawidłową ocenę lokalizacji.");
+        if (!controller.signal.aborted) setAssessment(parsed.data);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setAssessment(null);
+          setError(err instanceof Error ? err.message : "Błąd pobierania oceny lokalizacji.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [apiReady, contractId, demo, reload]);
+
+  const generate = async () => {
+    if (generating || !consent || !canGenerate || !exactLocation) return;
+    setGenerating(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/contracts/${contractId}/location-assessment`, {
+        method: "POST",
+        headers: { ...(await getBackendAuthHeadersOrThrow()), "Content-Type": "application/json" },
+        body: JSON.stringify({ consent: true }),
+      });
+      if (!response.ok) {
+        throw new Error(
+          await apiErrorMessage(response, "Nie udało się wyliczyć hipotezy lokalizacji."),
+        );
+      }
+      const parsed = locationAssessmentSchema.safeParse(await response.json());
+      if (!parsed.success) throw new Error("Backend zwrócił nieprawidłową ocenę lokalizacji.");
+      setAssessment(parsed.data);
+      setConsent(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Błąd wyliczania hipotezy lokalizacji.");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  return (
+    <section
+      className="space-y-3 rounded-lg border bg-card p-4"
+      aria-label="Hipoteza lokalizacji LLM"
+    >
+      <h3 className="flex items-center gap-2 text-sm font-medium">
+        <Sparkles className="h-4 w-4" />
+        Hipoteza lokalizacji LLM
+      </h3>
+      <p className="text-xs text-muted-foreground">
+        Niska pewność. LLM nie mierzy ruchu ani widoczności i nie sprawdza aktualnych zdjęć. Wyniki
+        są scenariuszem na podstawie lokalizacji, nie pomiarem ani rekomendacją inwestycyjną.
+      </p>
+      {demo ? (
+        <p className="text-xs text-muted-foreground">W demo nie wykonujemy wywołań LLM.</p>
+      ) : (
+        <>
+          {loading && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+              <LoaderCircle className="h-4 w-4 animate-spin" /> Pobieranie zapisanej oceny…
+            </p>
+          )}
+          {error && (
+            <p className="text-xs text-destructive" role="alert">
+              {error}
+            </p>
+          )}
+          {!loading && !assessment && (
+            <Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>
+              Ponów odczyt
+            </Button>
+          )}
+          {assessment?.stale && (
+            <p className="text-xs text-destructive" role="status">
+              Lokalizacja zmieniła się od wyliczenia. Poniżej zapisano historyczną hipotezę; nie
+              używamy jej do bieżącej oceny kosztu.
+            </p>
+          )}
+          {assessment?.status === "ready" && (
+            <>
+              <dl className="space-y-2 text-xs">
+                <div>
+                  <dt className="text-muted-foreground">Hipoteza odsłon / dzień</dt>
+                  <dd className="font-semibold">
+                    {assessment.daily_impressions_low !== null &&
+                    assessment.daily_impressions_high !== null
+                      ? `${assessment.daily_impressions_low.toLocaleString("pl-PL")} – ${assessment.daily_impressions_high.toLocaleString("pl-PL")}`
+                      : "Brak podstaw do estymacji"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    Potencjał lokalizacji (LLM), nie widoczność nośnika
+                  </dt>
+                  <dd className="font-semibold">
+                    {assessment.location_score !== null
+                      ? `${assessment.location_score} / 100`
+                      : "Brak danych"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    Scenariusz kosztu najmu netto / 1000 hipotetycznych odsłon
+                  </dt>
+                  <dd className="font-semibold">
+                    {!assessment.stale &&
+                    assessment.rent_per_thousand_low !== null &&
+                    assessment.rent_per_thousand_high !== null
+                      ? `${formatRent(assessment.rent_per_thousand_low, assessment.currency)} – ${formatRent(assessment.rent_per_thousand_high, assessment.currency)}`
+                      : "Za mało danych"}
+                  </dd>
+                </div>
+              </dl>
+              <p className="text-xs text-muted-foreground">
+                Wzór scenariusza: miesięczny najem netto ÷ 30 ÷ hipotetyczne odsłony dzienne × 1000.
+                To koszt najmu, nie cena reklamy, ROI ani ocena „dobra oferta”.
+              </p>
+              {assessment.reasoning && <p className="text-xs">{assessment.reasoning}</p>}
+              {assessment.assumptions.length > 0 && (
+                <div className="text-xs">
+                  <h4 className="font-medium">Założenia</h4>
+                  <ul className="list-disc space-y-1 pl-4">
+                    {assessment.assumptions.map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {assessment.missing_data.length > 0 && (
+                <div className="text-xs">
+                  <h4 className="font-medium">Brakujące dane</h4>
+                  <ul className="list-disc space-y-1 pl-4">
+                    {assessment.missing_data.map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Źródło: {assessment.model ?? "LLM"} ·{" "}
+                {assessment.method_version ?? "metoda nieznana"}
+                {assessment.generated_at &&
+                  ` · ${new Date(assessment.generated_at).toLocaleString("pl-PL")}`}
+              </p>
+            </>
+          )}
+          {assessment?.status === "pending" && (
+            <>
+              <p className="text-xs" role="status">
+                Wyliczenie jest zapisane jako rozpoczęte. Nie uruchamiamy kolejnego wywołania.
+              </p>
+              <Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>
+                Odśwież status
+              </Button>
+            </>
+          )}
+          {assessment?.status === "failed" && (
+            <p className="text-xs text-destructive" role="alert">
+              {assessment.error_message ||
+                "Wyliczenie nie powiodło się. Kolejne wywołanie nie jest uruchamiane automatycznie."}
+            </p>
+          )}
+          {assessment?.status === "not_generated" &&
+            (exactLocation && canGenerate ? (
+              <>
+                <label className="flex items-start gap-2 text-xs">
+                  <Checkbox
+                    checked={consent}
+                    onCheckedChange={(checked) => setConsent(checked === true)}
+                    disabled={generating}
+                  />
+                  Zezwalam na jednorazowe wysłanie współrzędnych i miasta do skonfigurowanego
+                  dostawcy LLM. Wywołanie może być płatne; nazwy klientów, ceny, zdjęcia i notatki
+                  nie są wysyłane.
+                </label>
+                <Button
+                  size="sm"
+                  className="w-full gap-2"
+                  disabled={!consent || generating}
+                  onClick={() => void generate()}
+                >
+                  {generating && <LoaderCircle className="h-4 w-4 animate-spin" />}
+                  Wylicz jednorazową hipotezę
+                </Button>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {!exactLocation
+                  ? "Uzupełnij dokładne współrzędne, aby zlecić ocenę."
+                  : "Wyliczenie może zlecić członek lub administrator organizacji."}
+              </p>
+            ))}
+        </>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Rzeczywista widoczność wymaga danych o kierunku ekspozycji, przeszkodach i oględzinach
+        nośnika.
+      </p>
+    </section>
+  );
+}

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AppShell } from "@/components/AppShell";
 import { Card, CardContent } from "@/components/ui/card";
-import { billboards, formatPLN } from "@/lib/mock-data";
+import { billboards } from "@/lib/mock-data";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Input } from "@/components/ui/input";
 import { Search, MapPin, LoaderCircle, TriangleAlert, ImageOff } from "lucide-react";
@@ -12,8 +12,10 @@ import { requireSessionForAppRoute } from "@/lib/require-session";
 import { isDemoMode } from "@/lib/demo";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
-import { contractStatusFromBackend } from "@/lib/contract-utils";
+import { billboardTypeFromBackend, contractStatusFromBackend } from "@/lib/contract-utils";
+import { resolveBillboardCoordinates } from "@/lib/map-coordinates";
 import type { Billboard } from "@/lib/mock-data";
+import { formatRent } from "@/lib/location-assessment";
 
 type BackendContract = {
   id: string;
@@ -33,6 +35,8 @@ type BackendContract = {
   photo_url?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  gps_coordinates_raw?: string | null;
+  currency?: string;
 };
 
 type ContractsResponse = {
@@ -124,16 +128,12 @@ function InventoryPage() {
         if (!alive) return;
 
         const rows = (payload.items ?? []).map<Billboard>((item) => {
-          const type =
-            item.billboard_type === "led"
-              ? "LED"
-              : item.billboard_type === "backlight"
-                ? "Backlight"
-                : item.billboard_type === "citylight"
-                  ? "Citylight"
-                  : item.billboard_type === "frontlight"
-                    ? "Frontlight"
-                    : "—";
+          const coords = resolveBillboardCoordinates(
+            item.latitude ?? null,
+            item.longitude ?? null,
+            item.gps_coordinates_raw,
+            () => null,
+          );
 
           return {
             id: item.id,
@@ -144,12 +144,14 @@ function InventoryPage() {
               `CTR-${item.id.slice(0, 8).toUpperCase()}`,
             city: item.city?.trim() || "—",
             address: item.location_address?.trim() || "—",
-            lat: typeof item.latitude === "number" ? item.latitude : 0,
-            lng: typeof item.longitude === "number" ? item.longitude : 0,
-            type,
+            lat: coords?.lat ?? 0,
+            lng: coords?.lng ?? 0,
+            coordinateSource: coords?.source ?? "unknown",
+            type: billboardTypeFromBackend(item.billboard_type),
             size: item.surface_size?.trim() || "—",
             monthlyPrice: typeof item.monthly_rent_net === "number" ? item.monthly_rent_net : 0,
             monthlyPriceKnown: typeof item.monthly_rent_net === "number",
+            currency: item.currency,
             status: contractStatusFromBackend(
               item.contract_status || "",
               item.expiry_date,
@@ -289,7 +291,7 @@ function InventoryPage() {
                     <div className="text-sm font-semibold tabular-nums">
                       {b.monthlyPriceKnown === false
                         ? "Cena niedostępna"
-                        : formatPLN(b.monthlyPrice)}
+                        : formatRent(b.monthlyPrice, b.currency ?? (demo ? "PLN" : undefined))}
                     </div>
                   </div>
                 </CardContent>
