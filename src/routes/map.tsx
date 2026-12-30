@@ -11,6 +11,7 @@ import { requireSessionForAppRoute } from "@/lib/require-session";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import { resolveMapCoordinates } from "@/lib/map-coordinates";
+import { contractStatusFromBackend } from "@/lib/contract-utils";
 
 export const Route = createFileRoute("/map")({
   beforeLoad: () => requireSessionForAppRoute(),
@@ -94,20 +95,6 @@ const ADDRESS_FALLBACK_RULES: AddressFallbackRule[] = [
     coords: { lat: 53.8206, lng: 22.3509 },
   },
 ];
-
-function statusFromBackend(
-  contractStatus: string,
-  expiryDate: string,
-  expiryUnknown?: boolean,
-): Billboard["status"] {
-  if (contractStatus === "terminated") return "vacant";
-  if (contractStatus === "expired") return "critical";
-  if (expiryUnknown) return "active";
-  const d = Math.ceil((new Date(expiryDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-  if (d <= 30) return "critical";
-  if (d <= 60) return "expiring_soon";
-  return "active";
-}
 
 function mapBillboardType(value: string | null): Billboard["type"] {
   if (value === "led") return "LED";
@@ -241,7 +228,12 @@ function MapPage() {
           type,
           size: defaultSize(type),
           monthlyPrice: item.monthly_rent_net || 0,
-          status: statusFromBackend(item.contract_status, item.expiry_date, item.expiry_unknown),
+          monthlyPriceKnown: typeof item.monthly_rent_net === "number",
+          status: contractStatusFromBackend(
+            item.contract_status,
+            item.expiry_date,
+            item.expiry_unknown,
+          ),
           client: item.advertiser_name,
           contractStart: item.start_date || undefined,
           contractEnd: item.expiry_unknown ? undefined : item.expiry_date,
