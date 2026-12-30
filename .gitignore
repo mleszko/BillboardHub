@@ -39,6 +39,8 @@ billboardhub.db
 .vscode/*
 !.vscode/extensions.json
 .idea
+.agents/
+.github/dictation.md
 .DS_Store
 *.suo
 *.ntvs*
