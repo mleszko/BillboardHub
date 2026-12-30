@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import "leaflet/dist/leaflet.css";
 import { Billboard } from "@/lib/mock-data";
 import type { LatLngTuple, Map as LeafletMap, Marker } from "leaflet";
@@ -18,21 +18,22 @@ const colorClass: Record<Billboard["status"], string> = {
 
 export function BillboardMap({ billboards, selectedId, onSelect }: BillboardMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const leafletRef = useRef<typeof import("leaflet") | null>(null);
-  const mapRef = useRef<LeafletMap | null>(null);
+  const [mapInstance, setMapInstance] = useState<{
+    map: LeafletMap;
+    L: typeof import("leaflet");
+  } | null>(null);
   const markersRef = useRef<Map<string, Marker>>(new Map());
 
   useEffect(() => {
-    if (!containerRef.current || mapRef.current || typeof window === "undefined") return;
+    if (!containerRef.current || typeof window === "undefined") return;
     let cancelled = false;
+    let map: LeafletMap | null = null;
     const markers = markersRef.current;
 
     const init = async () => {
       const L = await import("leaflet");
       if (cancelled || !containerRef.current) return;
-      leafletRef.current = L;
-
-      const map = L.map(containerRef.current, {
+      map = L.map(containerRef.current, {
         zoomControl: true,
         attributionControl: false,
       }).setView([53.4, 23.0], 8);
@@ -46,24 +47,21 @@ export function BillboardMap({ billboards, selectedId, onSelect }: BillboardMapP
         .attribution({ prefix: false })
         .addAttribution("© OpenStreetMap contributors")
         .addTo(map);
-      mapRef.current = map;
+      setMapInstance({ map, L });
     };
 
     void init();
 
     return () => {
       cancelled = true;
-      mapRef.current?.remove();
-      mapRef.current = null;
-      leafletRef.current = null;
+      map?.remove();
       markers.clear();
     };
   }, []);
 
   useEffect(() => {
-    const map = mapRef.current;
-    const L = leafletRef.current;
-    if (!map || !L) return;
+    if (!mapInstance) return;
+    const { map, L } = mapInstance;
 
     // Clear existing
     markersRef.current.forEach((m) => m.remove());
@@ -101,11 +99,11 @@ export function BillboardMap({ billboards, selectedId, onSelect }: BillboardMapP
     if (bounds.length > 0 && !selectedId) {
       map.fitBounds(bounds, { padding: [40, 40] });
     }
-  }, [billboards, onSelect, selectedId]);
+  }, [billboards, onSelect, selectedId, mapInstance]);
 
   // Pan to selected
   useEffect(() => {
-    const map = mapRef.current;
+    const map = mapInstance?.map;
     if (!map || !selectedId) return;
     const b = billboards.find((x) => x.id === selectedId);
     if (!b) return;
@@ -114,7 +112,7 @@ export function BillboardMap({ billboards, selectedId, onSelect }: BillboardMapP
     if (Number.isFinite(lat) && Number.isFinite(lng)) {
       map.flyTo([lat, lng], 14, { duration: 0.8 });
     }
-  }, [selectedId, billboards]);
+  }, [selectedId, billboards, mapInstance]);
 
   return <div ref={containerRef} className="absolute inset-0" />;
 }

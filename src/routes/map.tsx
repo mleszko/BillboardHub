@@ -10,6 +10,7 @@ import { isDemoMode } from "@/lib/demo";
 import { requireSessionForAppRoute } from "@/lib/require-session";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
+import { resolveMapCoordinates } from "@/lib/map-coordinates";
 
 export const Route = createFileRoute("/map")({
   beforeLoad: () => requireSessionForAppRoute(),
@@ -145,19 +146,6 @@ function normalizeForMatch(value: string): string {
     .trim();
 }
 
-function parseGpsCoordinatePair(
-  raw: string | null | undefined,
-): { lat: number; lng: number } | null {
-  if (!raw) return null;
-  const match = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
-  if (!match) return null;
-  const lat = Number(match[1]);
-  const lng = Number(match[2]);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-  return { lat, lng };
-}
-
 function fallbackCoords(item: BackendContract): { lat: number; lng: number } | null {
   const rawCity = normalizeForMatch(item.city || "");
   const rawAddress = normalizeForMatch(item.location_address || "");
@@ -232,15 +220,13 @@ function MapPage() {
     return backendRows
       .map((item): Billboard | null => {
         const type = mapBillboardType(item.billboard_type);
-        const exactLat = Number(item.latitude);
-        const exactLng = Number(item.longitude);
-        const hasExact = Number.isFinite(exactLat) && Number.isFinite(exactLng);
-        const fromRaw = !hasExact ? parseGpsCoordinatePair(item.gps_coordinates_raw) : null;
-        const approx = !hasExact && !fromRaw ? fallbackCoords(item) : null;
-        const lat = hasExact ? exactLat : (fromRaw?.lat ?? approx?.lat);
-        const lng = hasExact ? exactLng : (fromRaw?.lng ?? approx?.lng);
-        if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng))
-          return null;
+        const coords = resolveMapCoordinates(
+          item.latitude,
+          item.longitude,
+          item.gps_coordinates_raw,
+          () => fallbackCoords(item),
+        );
+        if (!coords) return null;
         return {
           id: item.id,
           code:
@@ -250,8 +236,8 @@ function MapPage() {
             `CTR-${item.id.slice(0, 8).toUpperCase()}`,
           city: item.city || "—",
           address: item.location_address || "Adres z umowy",
-          lat,
-          lng,
+          lat: coords.lat,
+          lng: coords.lng,
           type,
           size: defaultSize(type),
           monthlyPrice: item.monthly_rent_net || 0,
