@@ -89,9 +89,10 @@ delete existing contracts.
   not traffic measurements or physical-visibility inspections. The model can return unknown
   values. True visibility requires orientation, obstruction and inspection data.
 - The net-rent scenario uses `monthly net rent / 30 / hypothetical daily impressions * 1000`.
-  It uses the contract currency and current rent, and is unavailable for stale hypotheses,
-  unknown/negative rent or a zero denominator. It is not advertising revenue, market value,
-  ROI or a recommendation to buy.
+  It uses the contract currency and current rent, and is unavailable for stale hypotheses
+  or unknown/negative rent. A zero impression bound leaves the corresponding cost bound
+  unknown; a remaining finite bound is shown explicitly as a minimum or maximum.
+  It is not advertising revenue, market value, ROI or a recommendation to buy.
 - PostgreSQL deployments must apply Alembic revision `0005` before starting the new backend.
   SQLite creates the new table locally. Do not backfill old mock impression values.
   Configure the primary LLM provider before requesting an assessment. Reading existing

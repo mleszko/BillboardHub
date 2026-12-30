@@ -27,7 +27,7 @@ export function resolveBillboardCoordinates(
     return { lat: latitude, lng: longitude, source: "stored" };
   }
 
-  const match = raw?.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+  const match = raw?.match(/^\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*$/);
   if (match) {
     const lat = Number(match[1]);
     const lng = Number(match[2]);

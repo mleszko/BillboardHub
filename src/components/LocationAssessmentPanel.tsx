@@ -8,7 +8,7 @@ import { getBackendAuthHeadersOrThrow } from "@/lib/backend-auth";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { isDemoMode } from "@/lib/demo";
 import {
-  formatRent,
+  formatRentRange,
   locationAssessmentSchema,
   type LocationAssessment,
 } from "@/lib/location-assessment";
@@ -161,11 +161,13 @@ export function LocationAssessmentPanel({
                     Scenariusz kosztu najmu netto / 1000 hipotetycznych odsłon
                   </dt>
                   <dd className="font-semibold">
-                    {!assessment.stale &&
-                    assessment.rent_per_thousand_low !== null &&
-                    assessment.rent_per_thousand_high !== null
-                      ? `${formatRent(assessment.rent_per_thousand_low, assessment.currency)} – ${formatRent(assessment.rent_per_thousand_high, assessment.currency)}`
-                      : "Za mało danych"}
+                    {assessment.stale
+                      ? "Za mało danych"
+                      : formatRentRange(
+                          assessment.rent_per_thousand_low,
+                          assessment.rent_per_thousand_high,
+                          assessment.currency,
+                        )}
                   </dd>
                 </div>
               </dl>

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { formatRent, locationAssessmentSchema } from "./location-assessment.ts";
+import { formatRent, formatRentRange, locationAssessmentSchema } from "./location-assessment.ts";
 
 const assessment = {
   status: "ready",
@@ -49,7 +49,6 @@ test("invalid ranges, nonfinite values and out-of-range scores are rejected", ()
     { daily_impressions_high: Infinity },
     { location_score: 101 },
     { rent_per_thousand_low: 50 },
-    { rent_per_thousand_high: null },
   ]) {
     assert.equal(locationAssessmentSchema.safeParse({ ...assessment, ...changes }).success, false);
   }
@@ -60,4 +59,19 @@ test("missing currency does not silently turn a rent into PLN", () => {
   assert.match(formatRent(1200, "EUR"), /€/);
   assert.doesNotMatch(formatRent(1200, "EUR"), /zł/);
   assert.match(formatRent(0, "PLN"), /0/);
+});
+
+test("a zero lower impression bound preserves an unbounded rent scenario", () => {
+  const partial = locationAssessmentSchema.parse({
+    ...assessment,
+    daily_impressions_low: 0,
+    daily_impressions_high: 2000,
+    monthly_rent_net: 3000,
+    rent_per_thousand_low: 50,
+    rent_per_thousand_high: null,
+  });
+  assert.equal(partial.rent_per_thousand_high, null);
+  assert.match(formatRentRange(50, null, "PLN"), /^Co najmniej .*50/);
+  assert.match(formatRentRange(null, 50, "PLN"), /^Co najwyżej .*50/);
+  assert.equal(formatRentRange(null, null, "PLN"), "Za mało danych");
 });

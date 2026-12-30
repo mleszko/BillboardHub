@@ -53,3 +53,9 @@ test("coordinate resolution retains provenance and never promotes city fallback 
     null,
   );
 });
+
+test("explicit plus signs in raw GPS remain exact and usable for Street View", () => {
+  const coordinates = resolveBillboardCoordinates(null, null, "+52.1, +21.0", () => null);
+  assert.deepEqual(coordinates, { lat: 52.1, lng: 21, source: "parsed" });
+  assert.ok(coordinates && streetViewUrl(coordinates.lat, coordinates.lng, coordinates.source));
+});

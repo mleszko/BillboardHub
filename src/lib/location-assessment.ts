@@ -20,16 +20,22 @@ export const locationAssessmentSchema = z
     rent_per_thousand_high: z.number().finite().nonnegative().nullable(),
   })
   .superRefine((value, ctx) => {
-    for (const [low, high] of [
-      [value.daily_impressions_low, value.daily_impressions_high],
-      [value.rent_per_thousand_low, value.rent_per_thousand_high],
-    ]) {
-      if ((low === null) !== (high === null) || (low !== null && high !== null && low > high)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "Nieprawidłowy zakres oceny lokalizacji.",
-        });
-      }
+    const { daily_impressions_low: low, daily_impressions_high: high } = value;
+    if ((low === null) !== (high === null) || (low !== null && high !== null && low > high)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Nieprawidłowy zakres oceny lokalizacji.",
+      });
+    }
+    if (
+      value.rent_per_thousand_low !== null &&
+      value.rent_per_thousand_high !== null &&
+      value.rent_per_thousand_low > value.rent_per_thousand_high
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Nieprawidłowy zakres kosztu najmu.",
+      });
     }
   });
 
@@ -44,4 +50,13 @@ export function formatRent(value: number, currency: string | undefined): string 
     currency,
     maximumFractionDigits: 2,
   }).format(value);
+}
+
+export function formatRentRange(low: number | null, high: number | null, currency: string): string {
+  if (low !== null && high !== null) {
+    return `${formatRent(low, currency)} – ${formatRent(high, currency)}`;
+  }
+  if (low !== null) return `Co najmniej ${formatRent(low, currency)}`;
+  if (high !== null) return `Co najwyżej ${formatRent(high, currency)}`;
+  return "Za mało danych";
 }
