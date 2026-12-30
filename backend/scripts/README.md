@@ -212,17 +212,17 @@ Liczby w `BH info` (umowy w bazie, dodane, zmienione) powinny zgadzać się z li
 
 ## Automatyzacja (1. dzień miesiąca)
 
-Włącz ją dopiero po pierwszym prawdziwym imporcie klienta. Wcześniej eksport nie ma oryginału i zrobi plik awaryjny.
+Miesięczny job `python -m scripts.monthly_export` wymaga `MONTHLY_EXPORT_ORG_ID`,
+`DATABASE_URL`, `SUPABASE_URL` i `SUPABASE_SERVICE_ROLE_KEY`. Zapisuje zweryfikowany XLSX
+do prywatnego bucketu `monthly-exports` pod `<org-id>/<YYYY-MM>.xlsx`, a po udanym odczycie
+zachowuje ostatnich 12 miesięcznych plików tej organizacji. Błędy eksportu, wysyłki lub
+retencji kończą zadanie błędem. Bez zarchiwizowanego oryginału powstaje arkusz awaryjny `Umowy`.
 
-Railway Cron to najprostsza opcja, bo zmienne bazy i Supabase są już w projekcie:
+Railway Cron: osobny serwis z root directory `backend`, start command
+`python -m scripts.monthly_export` i harmonogram `0 6 1 * *` (06:00 UTC). Zmienne usług
+przekaż jako referencje, a `MONTHLY_EXPORT_ORG_ID` ustaw na identyfikator organizacji klienta.
+Nie podłączaj zadania do organizacji testowej. Bucket musi być prywatny i nie zastępuje
+niezależnej kopii zapasowej. Pamiętaj, że wykonywanie crona i Storage może generować koszty.
 
-1. W projekcie Railway dodaj nowy serwis z tego samego repo, z root directory `backend`.
-2. Ustaw Cron Schedule na `0 6 1 * *` (06:00 UTC, 1. dnia miesiąca).
-3. Ustaw `ORG_ID` na identyfikator firmy. Start Command: `sh -c 'python -m scripts.export_client_xlsx --org-id "$ORG_ID"'`.
-4. Skopiuj zmienne `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` i `CONTRACT_PHOTO_BUCKET` jako referencje z serwisu backendu.
-5. Backup kwartalny ustaw w osobnym serwisie z harmonogramem `0 7 1 1,4,7,10 *`.
-   Start Command: `python -m scripts.backup_full_zip`.
-
-Kontener crona ma efemeryczny dysk. Wynik trzeba od razu wysłać, np. mailem albo do bucketu.
-Możesz też uruchomić workflow GitHub Actions z `schedule: cron` i zapisać pliki przez `actions/upload-artifact`.
-Pamiętaj, że to dane klienta i powinny trafić do prywatnego, ograniczonego miejsca.
+Backup kwartalny pozostaje osobnym zadaniem; `python -m scripts.backup_full_zip` zapisuje ZIP
+na efemerycznym dysku i wymaga osobnego trwałego miejsca przechowywania.
