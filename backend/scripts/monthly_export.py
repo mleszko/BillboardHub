@@ -51,7 +51,9 @@ def run(org_id: str) -> None:
     path = f"{org_id}/{name}"
 
     with tempfile.TemporaryDirectory(prefix="billboardhub-export-") as directory:
-        result = export_client_xlsx.main(["--org-id", org_id, "--out-dir", directory, "--month", month])
+        result = export_client_xlsx.main(
+            ["--org-id", org_id, "--out-dir", directory, "--month", month, "--require-base"]
+        )
         if result != 0:
             raise RuntimeError(f"Monthly export failed with exit code {result}; nothing uploaded")
         files = list(Path(directory).glob("*.xlsx"))

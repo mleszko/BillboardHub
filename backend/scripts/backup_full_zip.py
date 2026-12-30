@@ -22,6 +22,7 @@ import asyncio
 import csv
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import MetaData, Table, inspect, select
-from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.engine import Connection, URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
@@ -98,11 +99,24 @@ def run_pg_dump(database_url: str) -> bytes | None:
     url = make_url(database_url)
     if not url.drivername.startswith("postgresql") or not shutil.which("pg_dump"):
         return None
-    libpq_url = url.set(drivername="postgresql").render_as_string(hide_password=False)
+    if "password" in url.query:
+        raise ValueError("Put the database password in the URL password field, not its query string")
+    env = os.environ.copy()
+    if url.password is not None:
+        env["PGPASSWORD"] = url.password
+    libpq_url = URL.create(
+        "postgresql",
+        username=url.username,
+        host=url.host,
+        port=url.port,
+        database=url.database,
+        query=url.query,
+    ).render_as_string(hide_password=False)
     proc = subprocess.run(
         ["pg_dump", "--no-owner", "--no-privileges", libpq_url],
         check=True,
         capture_output=True,
+        env=env,
     )
     return proc.stdout
 
@@ -157,15 +171,16 @@ def build_backup(out_dir: Path, *, skip_storage: bool, pg_dump: bool) -> tuple[P
         }
     )
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     out_path = out_dir / f"billboardhub_backup_{created.strftime('%Y-%m-%d_%H%M%S')}.zip"
     manifest: dict[str, Any] = {
         "created_at": created.isoformat(),
-        "database": make_url(settings.database_url).render_as_string(hide_password=True),
+        "database": make_url(settings.database_url).set(query={}).render_as_string(hide_password=True),
         "tables": {name: len(rows) for name, rows in tables.items()},
     }
 
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as file, zipfile.ZipFile(file, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, rows in tables.items():
             zf.writestr(
                 f"db/{name}.json",
@@ -212,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
             f"{label}: ok={report.get('ok', 0)} failed={len(report.get('failed', []))} "
             f"skipped={report.get('skipped', False)}"
         )
+    if args.pg_dump and not manifest["pg_dump"]:
+        print("Error: pg_dump was requested but unavailable for this database", file=sys.stderr)
+        return 2
     return 2 if failed else 0
 
 

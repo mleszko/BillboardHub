@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import sqlite3
+import stat
 import sys
 import types
 import zipfile
@@ -19,6 +21,7 @@ from tests.conftest import create_expand_schema
 
 IMPORT_AT = datetime(2026, 1, 10, 12, 0)  # naive UTC, like SQLite returns it
 ARCHIVE_ORG_ID = "00000000-0000-0000-0000-000000000000"
+NO_IMPORT_ORG_ID = "00000000-0000-0000-0000-000000000001"
 
 
 class _MonthlyBucket:
@@ -55,6 +58,7 @@ def _setup_monthly(monkeypatch, bucket, *, public=False, export_result=0):
             return datetime(2026, 12, 1, tzinfo=tz)
 
     def fake_export(args):
+        assert "--require-base" in args
         out = args[args.index("--out-dir") + 1]
         with zipfile.ZipFile(f"{out}/export.xlsx", "w") as workbook:
             workbook.writestr("content", "test")
@@ -101,6 +105,8 @@ def test_monthly_export_never_prunes_after_failure(monkeypatch, public, export_r
     with pytest.raises(RuntimeError):
         monthly_export.run(ARCHIVE_ORG_ID)
     assert bucket.removed == []
+    if export_result:
+        assert f"{ARCHIVE_ORG_ID}/2026-12.xlsx" not in bucket.objects
 
 
 def _make_db(path) -> str:
@@ -168,6 +174,8 @@ def test_backup_zip_contains_tables_and_photos(tmp_path, monkeypatch):
     assert backup_full_zip.main(["--out-dir", str(tmp_path / "out")]) == 2
 
     [zip_path] = (tmp_path / "out").glob("billboardhub_backup_*.zip")
+    if os.name == "posix":
+        assert stat.S_IMODE(zip_path.stat().st_mode) == 0o600
     with zipfile.ZipFile(zip_path) as zf:
         contracts = json.loads(zf.read("db/contracts.json"))
         assert sorted(c["id"] for c in contracts) == ["c0", "c1", "c2"]
@@ -176,6 +184,34 @@ def test_backup_zip_contains_tables_and_photos(tmp_path, monkeypatch):
     assert manifest["tables"]["contracts"] == 3
     assert manifest["storage"]["ok"] == 1
     assert [f["path"] for f in manifest["storage"]["failed"]] == ["owner-b/c2/photo.jpg"]
+
+
+def test_backup_requested_pg_dump_unavailable_is_failure(tmp_path, monkeypatch, capsys):
+    url = _make_db(tmp_path / "db.sqlite")
+    monkeypatch.setattr(backup_full_zip, "get_settings", lambda: types.SimpleNamespace(
+        database_url=url, contract_photo_bucket="contract-photos"
+    ))
+
+    assert backup_full_zip.main(["--out-dir", str(tmp_path / "out"), "--skip-storage", "--pg-dump"]) == 2
+    assert "pg_dump was requested but unavailable" in capsys.readouterr().err
+    [zip_path] = (tmp_path / "out").glob("*.zip")
+    with zipfile.ZipFile(zip_path) as zf:
+        assert json.loads(zf.read("manifest.json"))["pg_dump"] is False
+
+
+def test_pg_dump_does_not_expose_password_in_command_line(monkeypatch):
+    calls = []
+    monkeypatch.setattr(backup_full_zip.shutil, "which", lambda _: "/usr/bin/pg_dump")
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return types.SimpleNamespace(stdout=b"dump")
+
+    monkeypatch.setattr(backup_full_zip.subprocess, "run", run)
+    assert backup_full_zip.run_pg_dump("postgresql+asyncpg://user:secret@example.com/db") == b"dump"
+    args, kwargs = calls[0]
+    assert "secret" not in str(args)
+    assert kwargs["env"]["PGPASSWORD"] == "secret"
 
 
 @pytest.mark.parametrize("argv", [[], ["--client", "Unknown"]])
@@ -260,6 +296,9 @@ def _column(ws, header: str) -> list:
 def org_export_args(tmp_path, monkeypatch):
     url = f"sqlite+aiosqlite:///{tmp_path / 'db.sqlite'}"
     create_expand_schema(url)
+    with sqlite3.connect(tmp_path / "db.sqlite") as db:
+        db.execute("ALTER TABLE contracts ADD COLUMN service_provider TEXT")
+        db.execute("ALTER TABLE contracts ADD COLUMN service_date_text TEXT")
 
     async def setup() -> None:
         engine = create_async_engine(url)
@@ -272,6 +311,7 @@ def org_export_args(tmp_path, monkeypatch):
                     {"id": "c", "name": "   "},
                     {"id": "empty", "name": "Empty"},
                     {"id": ARCHIVE_ORG_ID, "name": "Archive"},
+                    {"id": NO_IMPORT_ORG_ID, "name": "No Import"},
                 ],
             )
             await conn.execute(
@@ -281,6 +321,7 @@ def org_export_args(tmp_path, monkeypatch):
                     {"organization_id": "a", "user_id": "owner-b"},
                     {"organization_id": "b", "user_id": "owner-c"},
                     {"organization_id": "c", "user_id": "owner-d"},
+                    {"organization_id": NO_IMPORT_ORG_ID, "user_id": "owner-e"},
                 ],
             )
             # The same original owner can have rows in several scopes, including unassigned rows.
@@ -299,6 +340,8 @@ def org_export_args(tmp_path, monkeypatch):
                         organization_id=org_id,
                         advertiser_name="X",
                         expiry_date=date(2026, 12, 31),
+                        service_provider="Service A" if contract_id == "shared-a" else None,
+                        service_date_text="2027-01" if contract_id == "shared-a" else None,
                     )
                 )
             for label, owner, org_id, status, days in [
@@ -345,6 +388,9 @@ def test_org_export_shares_contracts_and_latest_completed_import_only_in_org(org
     assert "shared.xlsx" in wb["BH info"]["B4"].value
     assert _column(wb["BH ID i zdjęcia"], "contract_id") == ["shared-a", "shared-b"]
     assert _column(wb["BH ID i zdjęcia"], "owner_user_id") == ["owner-a", "owner-b"]
+    assert _column(wb["BH ID i zdjęcia"], "firma serwisująca") == ["Service A", None]
+    assert _column(wb["BH ID i zdjęcia"], "termin serwisu") == ["2027-01", None]
+    assert _column(wb["BH dodane w aplikacji"], "firma serwisująca") == ["Service A", None]
 
 
 def test_org_export_local_base_and_label_do_not_change_scope(org_export_args, tmp_path):
@@ -365,6 +411,24 @@ def test_org_export_without_import_never_uses_owner_archive(org_export_args, tmp
     wb = openpyxl.load_workbook(tmp_path / "org_c_2026-12.xlsx")
     assert wb.sheetnames == ["Umowy"]
     assert _column(wb["Umowy"], "contract_id") == ["no-import"]
+
+
+def test_org_export_require_base_refuses_database_only_snapshot(org_export_args, tmp_path, capsys):
+    assert export_client_xlsx.main([*org_export_args, "--org-id", "c", "--require-base"]) == 2
+    assert "no archived original workbook" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.xlsx"))
+
+
+def test_monthly_export_does_not_upload_without_original(org_export_args, monkeypatch):
+    bucket = _MonthlyBucket()
+    real_export = export_client_xlsx.main
+    _setup_monthly(monkeypatch, bucket)
+    monkeypatch.setattr(export_client_xlsx, "main", real_export)
+
+    with pytest.raises(RuntimeError, match="nothing uploaded"):
+        monthly_export.run(NO_IMPORT_ORG_ID)
+    assert not any(path.startswith(f"{NO_IMPORT_ORG_ID}/") for path in bucket.objects)
+    assert bucket.removed == []
 
 
 @pytest.mark.parametrize(

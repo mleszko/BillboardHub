@@ -75,6 +75,8 @@ COLUMNS: list[tuple[str, int]] = [
     ("koszt za cały okres trwania umowy", 16),
     ("inwestycja", 20),
     ("koordynaty GPS", 22),
+    ("firma serwisująca", 28),
+    ("termin serwisu", 24),
     ("contract_id", 38),
     ("owner_user_id", 38),
     ("photo_path", 40),
@@ -89,6 +91,8 @@ ID_COLUMNS: list[tuple[str, int]] = [
     ("miasto", 16),
     ("lokalizacja", 40),
     ("wynajmujący", 28),
+    ("firma serwisująca", 28),
+    ("termin serwisu", 24),
     ("zmiana", 22),
     ("źródło", 28),
     ("owner_user_id", 38),
@@ -182,6 +186,8 @@ def contract_row(index: int, c: Contract) -> list[object]:
             _num(c.total_contract_value_net),
             c.investment_name,
             c.gps_coordinates_raw,
+            c.service_provider,
+            c.service_date_text,
             c.id,
             c.owner_user_id,
             c.photo_path,
@@ -200,6 +206,8 @@ def id_row(c: Contract, change: str) -> list[object]:
             c.city,
             c.location_address,
             c.property_owner_name,
+            c.service_provider,
+            c.service_date_text,
             change,
             c.source_file_name or "aplikacja",
             c.owner_user_id,
@@ -464,6 +472,11 @@ def main(argv: list[str] | None = None) -> int:
         "--base-file",
         help="Local .xlsx to start from instead of the archived original of the latest import",
     )
+    parser.add_argument(
+        "--require-base",
+        action="store_true",
+        help="Fail instead of writing a database-only snapshot when the original is unavailable",
+    )
     args = parser.parse_args(argv)
 
     org_id = None
@@ -510,6 +523,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.base_file:
                 parser.error(f"--base-file {reason}")
             problem = f"archived original {reason}"
+
+    if built is None and args.require_base:
+        print(f"Error: {problem or 'no archived original workbook for the latest import'}", file=sys.stderr)
+        return 2
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

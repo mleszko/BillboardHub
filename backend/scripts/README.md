@@ -55,13 +55,15 @@ wszystkie jego arkusze, formuły, formatowanie i komentarze) z czterema dopisany
 
 Arkusze „BH dodane…” i „BH zmienione…” mają kolumny jak w pliku wsadowym (`l.p.` … `koszt za cały okres trwania umowy`),
 a dalej `inwestycja`, `koordynaty GPS`, `contract_id`, `owner_user_id`, `photo_path`, `photo_url`,
-`created_at` i `updated_at` (czas Europe/Warsaw). Pole `uwagi` zawiera notatki z bazy,
+`created_at` i `updated_at` (czas Europe/Warsaw). Arkusze umów oraz `BH ID i zdjęcia`
+zawierają również firmę serwisującą i termin serwisu. Pole `uwagi` zawiera notatki z bazy,
 łącznie z treścią `uwagi dot. płatności`, którą import scala.
 
 Bez oryginału (brak archiwum i brak `--base-file`) powstaje plik awaryjny: jeden arkusz `Umowy` z danymi z bazy
 i ostrzeżenie na stderr (kod wyjścia `0`). Gdy wskaźnik na oryginał jest, ale nie da się go pobrać lub otworzyć,
 plik awaryjny też powstaje, a skrypt kończy się kodem `2`.
 Dla klienta z kilkoma `owner_user_id` bazą jest najnowszy zakończony import spośród wszystkich.
+Opcja `--require-base` blokuje plik awaryjny i zwraca kod `2`, jeśli nie można użyć oryginału.
 
 Ograniczenia:
 
@@ -87,7 +89,9 @@ Wynik: `backups/billboardhub_backup_<data>.zip`. Archiwum zawiera:
 - `storage/client-imports/<ścieżka>` z oryginalnymi plikami klienta ze wszystkich importów.
 - `manifest.json` z liczbą wierszy oraz wynikiem pobierania zdjęć (`storage`) i plików importu (`import_files`).
 
-Kod wyjścia `2` oznacza, że ZIP powstał, ale części plików ze Storage nie udało się pobrać. Szczegóły są w manifeście.
+Kod wyjścia `2` oznacza niekompletną kopię: części plików ze Storage nie udało się pobrać
+albo żądany `--pg-dump` nie był dostępny. Szczegóły są w manifeście. `--skip-storage`
+celowo pomija załączniki i nie jest pełnym backupem.
 
 Pobieranie plików wymaga `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` i `CONTRACT_PHOTO_BUCKET` (domyślnie `contract-photos`).
 Lokalnie najprościej użyć zmiennych z Railway, bez kopiowania sekretów (mają pierwszeństwo przed `backend/.env`):
@@ -96,9 +100,36 @@ Lokalnie najprościej użyć zmiennych z Railway, bez kopiowania sekretów (maj�
 railway run --service "assignments-solution PROD" --environment production -- .venv/bin/python -m scripts.backup_full_zip
 ```
 
-JSON/CSV nie obejmują schematu `auth` ani definicji tabel. Przed migracją oprócz plików Storage
-zrób osobny zrzut PostgreSQL (`pg_dump -Fc`), sprawdź jego odczyt i odtworzenie poza produkcją.
-ZIP zawiera też dane archiwalne: przechowuj go prywatnie, nie wysyłaj go jako eksportu firmowego.
+JSON/CSV nie obejmują schematu `auth` ani definicji tabel. Opcjonalny zrzut `pg_dump` jest
+osobnym odczytem bazy i zależy od uprawnień użytkownika; nie należy zakładać, że obejmuje
+wszystkie konta Auth, role, ustawienia Supabase czy sekrety. JSON/CSV i `pg_dump` nie są
+wspólnym, spójnym migawkowym odczytem, a Storage jest pobierany później. Backup obejmuje tylko
+pliki wskazane w rekordach, nie wszystkie obiekty bucketów. Brak plików historycznych, które
+nigdy nie zostały zarchiwizowane, nie jest błędem pobierania. Potrzebna jest osobna strategia
+odtwarzania Auth i konfiguracji oraz uzgodniony punkt spójności dla bazy i Storage.
+
+ZIP zawiera też dane archiwalne: przechowuj go prywatnie, szyfruj i nie wysyłaj go jako
+eksportu firmowego. Konto odczytujące oraz kopia wymagają ograniczonego dostępu i retencji.
+
+### Próba odtworzenia — wyłącznie izolowany cel
+
+1. Najpierw uzgodnij miejsce na kopię i przygotuj **oddzielną** tymczasową instancję PostgreSQL
+   z osobnymi poświadczeniami, bez dostępu do produkcyjnej bazy i produkcyjnego Storage.
+   Nigdy nie korzystaj z `DATABASE_URL` ani `railway run` usługi produkcyjnej jako celu.
+   Zapisz identyfikację celu i niezależnie potwierdź host, port i nazwę bazy przed odtworzeniem.
+2. Utwórz nową kopię, sprawdź kod wyjścia, `manifest.json`, CRC ZIP-a oraz brak błędów
+   pobierania. Upewnij się, że `pg_dump` faktycznie zawiera potrzebny schemat i dane;
+   brak `db/pg_dump.sql` oznacza, że sam JSON/CSV nie jest zrzutem gotowym do odtworzenia.
+   Składnię i uprawnienia zrzutu sprawdź na docelowej wersji PostgreSQL; rozszerzenia,
+   role i zależności Supabase mogą wymagać osobnego przygotowania.
+3. Rozpakuj kopię do prywatnego katalogu testowego i wczytaj zrzut tylko do potwierdzonej,
+   pustej bazy testowej z zatrzymywaniem przy pierwszym błędzie. Nie przywracaj do projektu
+   produkcyjnego. Rozpakowane załączniki porównaj z manifestem; ewentualny upload wykonuj
+   tylko do oddzielnego testowego Storage, nigdy do produkcyjnych bucketów.
+4. Porównaj liczby i klucze w tabelach, relacje organizacji, dostęp do reprezentatywnych
+   załączników oraz działanie aplikacji w izolacji. Sprawdź odtwarzanie kont i logowania Auth
+   osobno; bez tego próba nie dowodzi pełnej odtwarzalności. Odnotuj czas, braki i wynik,
+   a następnie bezpiecznie usuń tymczasowe dane zgodnie z uzgodnioną polityką.
 
 ## 3. Organizacje: backfill (jednorazowo, potem w razie potrzeby)
 
@@ -217,7 +248,8 @@ Miesięczny job `python -m scripts.monthly_export` wymaga `MONTHLY_EXPORT_ORG_ID
 `DATABASE_URL`, `SUPABASE_URL` i `SUPABASE_SERVICE_ROLE_KEY`. Zapisuje zweryfikowany XLSX
 do prywatnego bucketu `monthly-exports` pod `<org-id>/<YYYY-MM>.xlsx`, a po udanym odczycie
 zachowuje ostatnich 12 miesięcznych plików tej organizacji. Błędy eksportu, wysyłki lub
-retencji kończą zadanie błędem. Bez zarchiwizowanego oryginału powstaje arkusz awaryjny `Umowy`.
+retencji kończą zadanie błędem. Zadanie wymaga zarchiwizowanego oryginału; bez niego nie
+wysyła awaryjnego arkusza `Umowy`. To zabezpieczenie działa dopiero po wdrożeniu tej wersji.
 
 Railway Cron: osobny serwis z root directory `backend`, start command
 `python -m scripts.monthly_export` i harmonogram `0 6 1 * *` (06:00 UTC). Zmienne usług
@@ -225,5 +257,8 @@ przekaż jako referencje, a `MONTHLY_EXPORT_ORG_ID` ustaw na identyfikator organ
 Nie podłączaj zadania do organizacji testowej. Bucket musi być prywatny i nie zastępuje
 niezależnej kopii zapasowej. Pamiętaj, że wykonywanie crona i Storage może generować koszty.
 
-Backup kwartalny pozostaje osobnym zadaniem; `python -m scripts.backup_full_zip` zapisuje ZIP
-na efemerycznym dysku i wymaga osobnego trwałego miejsca przechowywania.
+Railway używa UTC, więc 06:00 UTC przypada o 07:00 lub 08:00 w Polsce zależnie od czasu
+letniego. Backup kwartalny pozostaje osobnym zadaniem; `python -m scripts.backup_full_zip`
+zapisuje ZIP na efemerycznym dysku i wymaga osobnego trwałego miejsca przechowywania.
+Przed włączeniem lub zmianą harmonogramów uzgodnij odbiorcę, kanał dostarczenia, szyfrowane
+miejsce poza projektem produkcyjnym, retencję, alertowanie i cykliczną próbę odtworzenia.
