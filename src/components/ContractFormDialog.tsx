@@ -46,6 +46,8 @@ export type ContractFormValues = {
   expiry_date: string;
   monthly_rent_net: string;
   notes: string;
+  service_provider: string | null;
+  service_date_text: string | null;
   expiry_unknown: boolean;
   photo_url?: string | null;
 };
@@ -67,6 +69,8 @@ export function emptyContractForm(): ContractFormValues {
     expiry_date: "",
     monthly_rent_net: "",
     notes: "",
+    service_provider: null,
+    service_date_text: null,
     expiry_unknown: false,
     photo_url: null,
   };
@@ -91,6 +95,8 @@ type ApiContract = {
   expiry_unknown?: boolean;
   monthly_rent_net: number | null;
   notes?: string | null;
+  service_provider?: string | null;
+  service_date_text?: string | null;
   photo_url?: string | null;
 };
 
@@ -112,6 +118,8 @@ export function apiContractToFormValues(c: ApiContract): ContractFormValues {
     expiry_date: c.expiry_unknown ? "" : c.expiry_date.slice(0, 10),
     monthly_rent_net: c.monthly_rent_net != null ? String(c.monthly_rent_net) : "",
     notes: c.notes ?? "",
+    service_provider: c.service_provider ?? null,
+    service_date_text: c.service_date_text ?? null,
     expiry_unknown: Boolean(c.expiry_unknown),
     photo_url: c.photo_url ?? null,
   };
@@ -135,6 +143,8 @@ export function billboardToFormValues(b: Billboard): ContractFormValues {
     expiry_date: b.expiryUnknown ? "" : b.contractEnd ? b.contractEnd.slice(0, 10) : "",
     monthly_rent_net: String(b.monthlyPrice ?? ""),
     notes: "",
+    service_provider: null,
+    service_date_text: null,
     expiry_unknown: Boolean(b.expiryUnknown),
     photo_url: b.creativePhoto ?? null,
   };
@@ -708,6 +718,22 @@ export function ContractFormDialog({
               placeholder="Dodatkowe informacje o umowie, lokalizacji lub montażu."
             />
           </div>
+
+          {!demo && mode === "edit" && (
+            <div className="space-y-2 rounded-md border p-3 text-sm">
+              <p className="text-xs text-muted-foreground">
+                Dane z arkusza przeklejeń (tylko do odczytu).
+              </p>
+              <div>
+                Firma przeklejająca:{" "}
+                <span className="whitespace-pre-wrap">{form.service_provider || "—"}</span>
+              </div>
+              <div>
+                Data przeklejenia:{" "}
+                <span className="whitespace-pre-wrap">{form.service_date_text || "—"}</span>
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2 rounded-md border p-3">
             <Label htmlFor="cf-photo">Zdjęcie nośnika</Label>

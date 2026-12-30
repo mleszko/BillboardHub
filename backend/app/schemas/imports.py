@@ -130,6 +130,22 @@ class ImportExecuteResponse(BaseModel):
     # Valid rows skipped because they matched several existing contracts (counted in invalid_rows).
     ambiguous_rows: int = 0
     errors_preview: list[dict]
+    service_summary: "ServiceSummary | None" = None
+
+
+class ServiceIssue(BaseModel):
+    sheet: str
+    row: int | None
+    reason: str
+
+
+class ServiceSummary(BaseModel):
+    matched: int = 0
+    unmatched: int = 0
+    ambiguous: int = 0
+    invalid: int = 0
+    conflicts: int = 0
+    issues: list[ServiceIssue] = Field(default_factory=list)
 
 
 class SheetImportExecuteItem(BaseModel):
@@ -146,6 +162,7 @@ class ImportExecuteBatchResponse(BaseModel):
     ambiguous_rows: int = 0
     sheets: list[SheetImportExecuteItem]
     errors_preview: list[dict]
+    service_summary: ServiceSummary | None = None
 
 
 class ContractsListItem(BaseModel):
@@ -163,6 +180,8 @@ class ContractsListItem(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     surface_size: str | None = None
+    service_provider: str | None = None
+    service_date_text: str | None = None
     start_date: str | None = None
     expiry_date: str
     expiry_unknown: bool = False

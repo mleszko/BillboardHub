@@ -14,6 +14,8 @@ class ContractCreateBody(BaseModel):
     city: str | None = Field(default=None, max_length=120)
     location_address: str | None = Field(default=None, max_length=255)
     surface_size: str | None = Field(default=None, max_length=120)
+    service_provider: str | None = Field(default=None, max_length=4000)
+    service_date_text: str | None = Field(default=None, max_length=4000)
     latitude: Decimal | None = None
     longitude: Decimal | None = None
     gps_coordinates_raw: str | None = Field(default=None, max_length=255)
@@ -34,6 +36,8 @@ class ContractUpdateBody(BaseModel):
     city: str | None = Field(default=None, max_length=120)
     location_address: str | None = Field(default=None, max_length=255)
     surface_size: str | None = Field(default=None, max_length=120)
+    service_provider: str | None = Field(default=None, max_length=4000)
+    service_date_text: str | None = Field(default=None, max_length=4000)
     latitude: Decimal | None = None
     longitude: Decimal | None = None
     gps_coordinates_raw: str | None = Field(default=None, max_length=255)

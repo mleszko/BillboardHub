@@ -34,6 +34,11 @@ import { isDemoMode } from "@/lib/demo";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import { useOrgMembership } from "@/hooks/use-org-membership";
 import { apiErrorMessage } from "@/lib/api-errors";
+import {
+  batchImportResult,
+  type ImportExecuteResponse,
+  type ImportExecuteBatchResponse,
+} from "@/lib/import-result";
 
 export const Route = createFileRoute("/import")({
   beforeLoad: () => requireSessionForAppRoute(),
@@ -138,33 +143,6 @@ type MappingProposalBatchResponse = {
   owner_user_id: string;
   sheets: SheetMappingProposalItem[];
   total_rows: number;
-};
-
-type ImportExecuteResponse = {
-  session_id: string;
-  status: string;
-  total_rows: number;
-  valid_rows: number;
-  invalid_rows: number;
-  imported_rows: number;
-  /** Rows skipped because they matched several existing contracts in the organization. */
-  ambiguous_rows?: number;
-};
-
-type SheetImportExecuteItem = {
-  sheet_name: string;
-  result: ImportExecuteResponse;
-};
-
-type ImportExecuteBatchResponse = {
-  owner_user_id: string;
-  total_rows: number;
-  valid_rows: number;
-  invalid_rows: number;
-  imported_rows: number;
-  ambiguous_rows?: number;
-  sheets: SheetImportExecuteItem[];
-  errors_preview: unknown[];
 };
 
 const API_BASE_URL =
@@ -440,28 +418,26 @@ function ImportPage() {
           await apiErrorMessage(response, "Potwierdzenie mapowania nie powiodło się."),
         );
       }
-      const data = isBatchMode
-        ? ((await response.json()) as ImportExecuteBatchResponse)
-        : ((await response.json()) as ImportExecuteResponse);
-      const finalResult: ImportExecuteResponse = isBatchMode
-        ? {
-            session_id: "batch",
-            status: "completed",
-            total_rows: data.total_rows,
-            valid_rows: data.valid_rows,
-            invalid_rows: data.invalid_rows,
-            imported_rows: data.imported_rows,
-            ambiguous_rows: data.ambiguous_rows,
-          }
+      const data = await response.json();
+      const finalResult = isBatchMode
+        ? batchImportResult(data as ImportExecuteBatchResponse)
         : (data as ImportExecuteResponse);
       setResult(finalResult);
-      toast.success(`Zaimportowano ${finalResult.imported_rows} rekordów.`);
+      if (finalResult.status === "failed") {
+        toast.error("Nie udało się zaimportować danych. Sprawdź podsumowanie.");
+      } else {
+        toast.success(`Przetworzono ${finalResult.imported_rows} pozycji.`);
+      }
       if (finalResult.ambiguous_rows) {
         toast.warning(
           `Pominięto ${finalResult.ambiguous_rows} wierszy pasujących do kilku istniejących umów — sprawdź je ręcznie.`,
         );
       }
-      await navigate({ to: "/app" });
+      if (finalResult.service_summary || finalResult.status === "failed") {
+        setStage("done");
+      } else {
+        await navigate({ to: "/app" });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Import nie powiódł się.");
     } finally {
@@ -709,6 +685,11 @@ function ImportPage() {
                   </div>
                 </div>
               )}
+
+              <p className="rounded-md border p-3 text-sm text-muted-foreground">
+                Arkusz przeklejeń zawiera dane serwisowe, nie umowy najmu. Dopasowanie do umów
+                nastąpi po potwierdzeniu importu; jego wynik zobaczysz w podsumowaniu.
+              </p>
 
               <div className="flex items-center justify-between gap-3 rounded-lg border border-border/60 px-3 py-2">
                 <Label htmlFor="adv-parse" className="text-sm font-normal">
@@ -980,9 +961,9 @@ function ImportPage() {
               </div>
               {missingPartyTargets && (
                 <p className="text-xs text-warning-foreground">
-                  Brak mapowania <code>advertiser_name</code> / <code>property_owner_name</code>.
-                  Import może być kontynuowany, ale brakująca nazwa zostanie automatycznie
-                  uzupełniona placeholderem.
+                  Brak mapowania <code>advertiser_name</code> / <code>property_owner_name</code>. W
+                  przypadku arkuszy umów import może być kontynuowany, ale brakująca nazwa zostanie
+                  automatycznie uzupełniona placeholderem.
                 </p>
               )}
               {hasBlockedLpContractMapping && (
@@ -1002,6 +983,10 @@ function ImportPage() {
                 <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
                 <div className="flex-1 text-sm">
                   <div className="font-medium">Gotowy do importu</div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Arkusz przeklejeń nie jest arkuszem umów najmu. Dopasowanie danych serwisowych
+                    do umów nastąpi dopiero po potwierdzeniu.
+                  </p>
                   <div className="text-xs text-muted-foreground">
                     Sesja:{" "}
                     <span className="font-mono">
@@ -1072,14 +1057,61 @@ function ImportPage() {
                 <CheckCircle2 className="h-8 w-8" />
               </div>
               <div>
-                <h3 className="text-lg font-semibold">Import zakończony sukcesem!</h3>
+                <h3 className="text-lg font-semibold">
+                  {result?.status === "failed"
+                    ? "Nie udało się zaimportować danych"
+                    : "Import zakończony"}
+                </h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Zaimportowano {result?.imported_rows ?? 0} rekordów (z {result?.total_rows ?? 0}).
+                  Przetworzono {result?.imported_rows ?? 0} pozycji (z {result?.total_rows ?? 0}).
+                  {result?.service_summary && " Liczba obejmuje również dopasowane przeklejki."}
                 </p>
               </div>
+              {result?.service_summary && (
+                <div className="w-full space-y-3 rounded-md border p-4 text-left text-sm">
+                  <h4 className="font-semibold">Podsumowanie arkusza przeklejeń</h4>
+                  <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <div>
+                      <dt>Dopasowane</dt>
+                      <dd>{result.service_summary.matched}</dd>
+                    </div>
+                    <div>
+                      <dt>Niedopasowane</dt>
+                      <dd>{result.service_summary.unmatched}</dd>
+                    </div>
+                    <div>
+                      <dt>Niejednoznaczne</dt>
+                      <dd>{result.service_summary.ambiguous}</dd>
+                    </div>
+                    <div>
+                      <dt>Nieprawidłowe</dt>
+                      <dd>{result.service_summary.invalid}</dd>
+                    </div>
+                    <div>
+                      <dt>Konflikty</dt>
+                      <dd>{result.service_summary.conflicts}</dd>
+                    </div>
+                  </dl>
+                  {result.service_summary.issues.length > 0 && (
+                    <div className="space-y-2">
+                      <h5 className="font-medium">Problemy do sprawdzenia</h5>
+                      <ul className="space-y-1">
+                        {result.service_summary.issues.map((issue, index) => (
+                          <li key={index} className="whitespace-pre-wrap">
+                            Arkusz: {issue.sheet} · Wiersz: {issue.row ?? "—"} · {issue.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Button className="gap-2" onClick={() => navigate({ to: "/app" })}>
                   Otwórz dashboard <ArrowRight className="h-4 w-4" />
+                </Button>
+                <Button asChild variant="outline">
+                  <Link to="/contracts">Zobacz umowy</Link>
                 </Button>
                 <Button onClick={reset} variant="outline">
                   Zaimportuj kolejny plik

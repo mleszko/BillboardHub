@@ -39,6 +39,13 @@ Backend endpoints:
   - validates/normalizes rows
   - only then writes contracts to DB
 
+Sheets recognized as ad-replacement service data (for example `Przeklejki`) do not create
+rental contracts. After confirmation, the importer matches their locations to organization
+contracts and adds the service company and planned date text without overwriting conflicting
+values. Unmatched, ambiguous, conflicting, and malformed rows are listed in the import result.
+Older imports without a reliable contract link may require manual review; re-import does not
+delete existing contracts.
+
 ### 2) Auth Mode Contracts
 
 - `GET /contracts` returns the stable contract list

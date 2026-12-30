@@ -183,6 +183,8 @@ class Contract(Base):
     currency: Mapped[str] = mapped_column(String(10), default="PLN", nullable=False)
     vat_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
     surface_size: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    service_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
+    service_date_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     contact_person: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contact_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)

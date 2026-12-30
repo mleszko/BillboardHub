@@ -36,7 +36,10 @@ from app.services.import_excel import (
 from app.services.import_guesser import heuristic_mapping_proposals
 from app.services.import_adapters import try_known_adapter
 from app.services.import_archive import ARCHIVED_FILE_KEY, archive_uploaded_file
-from app.services.import_processor import confirm_mapping_and_import
+from app.services.import_processor import confirm_mapping_and_import, finish_service_import
+from app.services.import_service_sheet import (
+    apply_service_sheets, combine_service_summaries, find_service_sheets, read_service_sheet,
+)
 from app.services.import_templates import IMPORT_TEMPLATE_PRESETS
 from app.services.llm_gateway import chat_json_with_fallback
 
@@ -262,13 +265,20 @@ async def generate_mapping_proposal(
             for sheet in inspected
             if int(sheet.get("row_count", 0)) > 0 and int(sheet.get("column_count", 0)) > 0
         ]
+    service_names = find_service_sheets(file_bytes, selected_sheets) if lower.endswith((".xlsx", ".xls")) else set()
+    service_sheets = [
+        read_service_sheet(file_bytes, name, header_row_1based)
+        for name in selected_sheets if name in service_names
+    ]
+    rental_sheets = [name for name in selected_sheets if name not in service_names]
+    service_only = bool(service_sheets) and not rental_sheets
     sheet_arg: str | int | None
     if lower.endswith(".csv"):
         sheet_arg = None
     else:
-        if len(selected_sheets) == 1:
-            sheet_arg = selected_sheets[0]
-        elif not selected_sheets:
+        if len(rental_sheets) == 1:
+            sheet_arg = rental_sheets[0]
+        elif not rental_sheets:
             sheet_arg = 0
         else:
             sheet_arg = 0
@@ -276,13 +286,23 @@ async def generate_mapping_proposal(
     if monthly_aggregate not in ("mean", "last", "sum_as_monthly"):
         monthly_aggregate = "mean"
 
-    adapter_result = try_known_adapter(file_name, file_bytes, selected_sheets[0] if len(selected_sheets) == 1 else "")
-    if adapter_result is not None:
+    adapter_result = None if service_only else try_known_adapter(
+        file_name, file_bytes, rental_sheets[0] if len(rental_sheets) == 1 else ""
+    )
+    if service_only:
+        source_columns = []
+        all_rows = []
+        sample_rows = []
+        proposals = []
+        guessed_by_model = "service-sheet"
+        warning = None
+        parse_options = {"sheet_names": selected_sheets, "service_only": True}
+    elif adapter_result is not None:
         source_columns = adapter_result.source_columns
         all_rows = []
         for row in adapter_result.all_rows:
             merged = dict(row)
-            merged["__source_sheet"] = selected_sheets[0] if selected_sheets else adapter_result.parse_options.get("resolved_sheet")
+            merged["__source_sheet"] = rental_sheets[0] if rental_sheets else adapter_result.parse_options.get("resolved_sheet")
             all_rows.append(merged)
         sample_rows = all_rows[:2]
         proposals = adapter_result.proposals
@@ -293,7 +313,7 @@ async def generate_mapping_proposal(
         dfs: list[pd.DataFrame] = []
         resolved_headers: dict[str, int] = {}
         any_unpivot_applied = False
-        source_sheet_names = selected_sheets if selected_sheets else [sheet_arg]  # type: ignore[list-item]
+        source_sheet_names = rental_sheets if rental_sheets else [sheet_arg]  # type: ignore[list-item]
         for s in source_sheet_names:
             current_sheet = s if s not in (None, "") else 0
             df, resolved_header_1based = read_tabular_dataframe(
@@ -343,6 +363,7 @@ async def generate_mapping_proposal(
         "sample_rows": sample_rows,
         "all_rows": all_rows,
         "parse_options": parse_options,
+        "service_sheets": service_sheets,
     }
     if archived_file:
         storage_payload[ARCHIVED_FILE_KEY] = archived_file
@@ -353,7 +374,7 @@ async def generate_mapping_proposal(
         original_file_name=file_name,
         file_type="xlsx" if lower.endswith((".xlsx", ".xls")) else "csv",
         status=ImportStatus.mapped,
-        total_rows=int(len(all_rows)),
+        total_rows=int(len(all_rows) + sum(len(s["rows"]) + bool(s["error"]) for s in service_sheets)),
         llm_model=guessed_by_model,
         llm_prompt_version=PROMPT_VERSION,
         storage_path=json.dumps(storage_payload, ensure_ascii=False),
@@ -390,16 +411,13 @@ async def generate_mapping_proposal(
         }
     )
     logger.info(
-        "import_guess_summary session_id=%s user_id=%s file_name=%s sheets=%s total_rows=%d columns=%d mapped_targets=%s model=%s warning=%s",
+        "import_guess_summary session_id=%s user_id=%s total_rows=%d columns=%d mapped_targets=%s model=%s",
         import_session.id,
         user_id,
-        file_name,
-        selected_sheets if selected_sheets else ([sheet_arg] if sheet_arg not in (None, "") else ["(csv)"]),
         len(all_rows),
         len(source_columns),
         ",".join(mapped_targets) if mapped_targets else "-",
         guessed_by_model,
-        warning or "-",
     )
 
     return ImportMappingProposalResponse(
@@ -461,12 +479,9 @@ async def guess_mapping(
     db: AsyncSession = Depends(get_db),
 ) -> ImportMappingProposalResponse:
     logger.info(
-        "import_guess_request user_id=%s organization_id=%s file_name=%s sheet_name=%s sheet_names=%s header_row_1based=%d skip_rows_before_header=%d unpivot_month_columns=%s monthly_aggregate=%s",
+        "import_guess_request user_id=%s organization_id=%s header_row_1based=%d skip_rows_before_header=%d unpivot_month_columns=%s monthly_aggregate=%s",
         membership.user_id,
         membership.organization_id,
-        file.filename or "uploaded-file",
-        sheet_name,
-        sheet_names,
         header_row_1based,
         skip_rows_before_header,
         unpivot_month_columns,
@@ -588,45 +603,66 @@ async def confirm_mapping_batch(
     # the portfolio is shared by the whole organization. A "replace" mode needs an admin-only
     # dry-run preview and is intentionally not offered here.
     results: list[SheetImportExecuteItem] = []
-    total_rows = 0
-    valid_rows = 0
-    invalid_rows = 0
-    imported_rows = 0
-    ambiguous_rows = 0
-    errors_preview: list[dict[str, Any]] = []
+    sessions: list[tuple[ImportSession, dict[str, Any]]] = []
+    try:
+        seen: set[str] = set()
+        for sheet_payload in payload.sheets:
+            if sheet_payload.session_id in seen:
+                raise ValueError("Duplicate import session.")
+            seen.add(sheet_payload.session_id)
+            session = await db.get(ImportSession, sheet_payload.session_id)
+            if session is None or session.organization_id != membership.organization_id:
+                raise ValueError("Import session not found.")
+            try:
+                stored = json.loads(session.storage_path or "{}")
+            except json.JSONDecodeError as exc:
+                raise ValueError("Stored import session payload is invalid JSON.") from exc
+            sessions.append((session, stored))
 
-    for sheet_payload in payload.sheets:
-        single_request = ImportMappingConfirmationRequest(
-            session_id=sheet_payload.session_id,
-            mapping=sheet_payload.mapping,
-            sheet_overrides=sheet_payload.sheet_overrides,
-        )
-        try:
+        for sheet_payload in payload.sheets:
+            single_request = ImportMappingConfirmationRequest(
+                session_id=sheet_payload.session_id,
+                mapping=sheet_payload.mapping,
+                sheet_overrides=sheet_payload.sheet_overrides,
+            )
             result = await confirm_mapping_and_import(
                 db=db,
                 payload=single_request,
                 user_id=membership.user_id,
                 organization_id=membership.organization_id,
+                commit=False,
+                defer_services=True,
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        total_rows += result.total_rows
-        valid_rows += result.valid_rows
-        invalid_rows += result.invalid_rows
-        imported_rows += result.imported_rows
-        ambiguous_rows += result.ambiguous_rows
-        errors_preview.extend(result.errors_preview or [])
-        results.append(SheetImportExecuteItem(sheet_name=sheet_payload.sheet_name, result=result))
+            results.append(SheetImportExecuteItem(sheet_name=sheet_payload.sheet_name, result=result))
+        all_service_sheets = [sheet for _, stored in sessions for sheet in (stored.get("service_sheets") or [])]
+        await db.flush()
+        summaries_by_sheet = iter(await apply_service_sheets(db, membership.organization_id, all_service_sheets)) if all_service_sheets else iter([])
+        for (session, stored), item in zip(sessions, results):
+            sheets = stored.get("service_sheets") or []
+            summary = combine_service_summaries([next(summaries_by_sheet) for _ in sheets]) if sheets else None
+            await finish_service_import(db, session, stored, item.result, membership.organization_id, summary)
+        await db.commit()
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception:
+        await db.rollback()
+        raise
 
-    await db.commit()
+    summaries = [item.result.service_summary for item in results if item.result.service_summary is not None]
+    service_summary = None
+    if summaries:
+        service_summary = combine_service_summaries(summaries)
+    errors_preview = [error for item in results for error in item.result.errors_preview]
 
     return ImportExecuteBatchResponse(
         owner_user_id=membership.user_id,
-        total_rows=total_rows,
-        valid_rows=valid_rows,
-        invalid_rows=invalid_rows,
-        imported_rows=imported_rows,
-        ambiguous_rows=ambiguous_rows,
+        total_rows=sum(item.result.total_rows for item in results),
+        valid_rows=sum(item.result.valid_rows for item in results),
+        invalid_rows=sum(item.result.invalid_rows for item in results),
+        imported_rows=sum(item.result.imported_rows for item in results),
+        ambiguous_rows=sum(item.result.ambiguous_rows for item in results),
         sheets=results,
         errors_preview=errors_preview[:10],
+        service_summary=service_summary,
     )

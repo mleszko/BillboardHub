@@ -14,11 +14,93 @@ import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.models.models import Contract, ImportSession, ImportStatus, Organization, OrganizationMember
-from scripts import backup_full_zip, export_client_xlsx
+from scripts import backup_full_zip, export_client_xlsx, monthly_export
 from tests.conftest import create_expand_schema
 
 IMPORT_AT = datetime(2026, 1, 10, 12, 0)  # naive UTC, like SQLite returns it
 ARCHIVE_ORG_ID = "00000000-0000-0000-0000-000000000000"
+
+
+class _MonthlyBucket:
+    def __init__(self, corrupt_download=False):
+        self.objects = {
+            f"{ARCHIVE_ORG_ID}/{month}.xlsx": b"old"
+            for month in ["2025-11", "2025-12", *(f"2026-{m:02}" for m in range(1, 12))]
+        }
+        self.objects[f"{ARCHIVE_ORG_ID}/notes.txt"] = b"unrelated"
+        self.corrupt_download = corrupt_download
+        self.removed = []
+
+    def upload(self, path, data, options):
+        self.objects[path] = data
+
+    def download(self, path):
+        return b"corrupt" if self.corrupt_download else self.objects[path]
+
+    def list(self, prefix, options):
+        names = sorted(path.removeprefix(prefix + "/") for path in self.objects if path.startswith(prefix + "/"))
+        start = options["offset"]
+        return [{"name": name} for name in names[start : start + options["limit"]]]
+
+    def remove(self, paths):
+        self.removed.extend(paths)
+        for path in paths:
+            del self.objects[path]
+
+
+def _setup_monthly(monkeypatch, bucket, *, public=False, export_result=0):
+    class FrozenDateTime:
+        @staticmethod
+        def now(tz):
+            return datetime(2026, 12, 1, tzinfo=tz)
+
+    def fake_export(args):
+        out = args[args.index("--out-dir") + 1]
+        with zipfile.ZipFile(f"{out}/export.xlsx", "w") as workbook:
+            workbook.writestr("content", "test")
+        return export_result
+
+    storage = types.SimpleNamespace(
+        get_bucket=lambda _: types.SimpleNamespace(public=public),
+        from_=lambda _: bucket,
+    )
+    monkeypatch.setattr(monthly_export, "datetime", FrozenDateTime)
+    monkeypatch.setattr(monthly_export, "get_settings", lambda: types.SimpleNamespace(
+        supabase_url="https://example.supabase.co", supabase_service_role_key="key"
+    ))
+    monkeypatch.setattr(monthly_export, "create_client", lambda *_: types.SimpleNamespace(storage=storage))
+    monkeypatch.setattr(export_client_xlsx, "main", fake_export)
+
+
+def test_monthly_export_verifies_upload_and_keeps_latest_12(monkeypatch):
+    bucket = _MonthlyBucket()
+    _setup_monthly(monkeypatch, bucket)
+
+    monthly_export.run(ARCHIVE_ORG_ID)
+
+    assert bucket.removed == [f"{ARCHIVE_ORG_ID}/2025-11.xlsx", f"{ARCHIVE_ORG_ID}/2025-12.xlsx"]
+    assert f"{ARCHIVE_ORG_ID}/2026-12.xlsx" in bucket.objects
+    assert bucket.objects[f"{ARCHIVE_ORG_ID}/notes.txt"] == b"unrelated"
+
+
+def test_monthly_export_rejects_future_files_without_deleting(monkeypatch):
+    bucket = _MonthlyBucket()
+    bucket.objects[f"{ARCHIVE_ORG_ID}/2027-01.xlsx"] = b"future"
+    _setup_monthly(monkeypatch, bucket)
+
+    with pytest.raises(RuntimeError, match="Future-dated"):
+        monthly_export.run(ARCHIVE_ORG_ID)
+    assert bucket.removed == []
+
+
+@pytest.mark.parametrize("public,export_result,corrupt", [(True, 0, False), (False, 2, False), (False, 0, True)])
+def test_monthly_export_never_prunes_after_failure(monkeypatch, public, export_result, corrupt):
+    bucket = _MonthlyBucket(corrupt_download=corrupt)
+    _setup_monthly(monkeypatch, bucket, public=public, export_result=export_result)
+
+    with pytest.raises(RuntimeError):
+        monthly_export.run(ARCHIVE_ORG_ID)
+    assert bucket.removed == []
 
 
 def _make_db(path) -> str:

@@ -87,6 +87,8 @@ type BackendContract = {
   contact_phone?: string | null;
   contact_email?: string | null;
   notes?: string | null;
+  service_provider?: string | null;
+  service_date_text?: string | null;
   photo_url?: string | null;
   custom_values?: Record<string, ContractCustomValue>;
 };
@@ -134,6 +136,8 @@ type ContractRow = {
   contactPhone: string | null;
   contactEmail: string | null;
   notes: string | null;
+  serviceProvider: string | null;
+  serviceDateText: string | null;
   photoUrl: string | null;
   totalContractValue: number | null;
   periodEstimate: number;
@@ -184,6 +188,8 @@ function rowMatchesQuery(row: ContractRow, ql: string): boolean {
     row.contactPhone,
     row.contactEmail,
     row.notes,
+    row.serviceProvider,
+    row.serviceDateText,
     customHay,
   ]
     .filter(Boolean)
@@ -254,6 +260,10 @@ function ContractDetailDialog({
             <dd>{row.size}</dd>
             <dt className="text-muted-foreground">Wynajmujący</dt>
             <dd>{row.lessor || "—"}</dd>
+            <dt className="text-muted-foreground">Firma przeklejająca</dt>
+            <dd className="whitespace-pre-wrap">{row.serviceProvider || "—"}</dd>
+            <dt className="text-muted-foreground">Data przeklejenia</dt>
+            <dd className="whitespace-pre-wrap">{row.serviceDateText || "—"}</dd>
             <dt className="text-muted-foreground">Kontakt</dt>
             <dd className="space-y-0.5">
               {row.contactPerson && <div>{row.contactPerson}</div>}
@@ -472,6 +482,8 @@ function ContractsPage() {
         contactPhone: item.contact_phone?.trim() || null,
         contactEmail: item.contact_email?.trim() || null,
         notes: item.notes?.trim() || null,
+        serviceProvider: item.service_provider ?? null,
+        serviceDateText: item.service_date_text ?? null,
         photoUrl: item.photo_url?.trim() || null,
         totalContractValue: item.total_contract_value_net ?? null,
         customValues: item.custom_values ?? {},
@@ -636,6 +648,8 @@ function ContractsPage() {
                 contactPhone: null,
                 contactEmail: null,
                 notes: null,
+                serviceProvider: null,
+                serviceDateText: null,
                 photoUrl: b.creativePhoto || null,
                 totalContractValue: null,
                 customValues: {},
@@ -1067,6 +1081,18 @@ function ContractsPage() {
                     <StatusBadge status={b.status} />
                   </div>
                   <div>
+                    {!demo && (
+                      <div className="space-y-1 text-xs">
+                        <div>
+                          Firma przeklejająca:{" "}
+                          <span className="whitespace-pre-wrap">{b.serviceProvider || "—"}</span>
+                        </div>
+                        <div>
+                          Data przeklejenia:{" "}
+                          <span className="whitespace-pre-wrap">{b.serviceDateText || "—"}</span>
+                        </div>
+                      </div>
+                    )}
                     <div className="mb-1 flex justify-between text-xs">
                       <span className="text-muted-foreground">Pozostało</span>
                       <span className="font-semibold">
@@ -1134,6 +1160,8 @@ function ContractsPage() {
                   <th className="px-4 py-3 w-48">Termin</th>
                   <th className="px-4 py-3 text-right">/mc</th>
                   <th className="px-4 py-3 text-right">Okres</th>
+                  {!demo && <th className="px-4 py-3">Firma przeklejająca</th>}
+                  {!demo && <th className="px-4 py-3">Data przeklejenia</th>}
                   {customColumns.map((column) => (
                     <th key={column.id} className="px-4 py-3">
                       {column.name}
@@ -1184,6 +1212,16 @@ function ContractsPage() {
                       <td className="px-4 py-3 text-right text-xs tabular-nums text-muted-foreground">
                         {formatPLN(b.periodEstimate)}
                       </td>
+                      {!demo && (
+                        <td className="whitespace-pre-wrap px-4 py-3">
+                          {b.serviceProvider || "—"}
+                        </td>
+                      )}
+                      {!demo && (
+                        <td className="whitespace-pre-wrap px-4 py-3">
+                          {b.serviceDateText || "—"}
+                        </td>
+                      )}
                       {customColumns.map((column) => (
                         <td key={column.id} className="px-4 py-3 text-xs">
                           {renderCustomValue(b, column)}

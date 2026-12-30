@@ -45,6 +45,8 @@ def _contract_to_dict(
         "longitude": float(contract.longitude) if contract.longitude is not None else None,
         "gps_coordinates_raw": contract.gps_coordinates_raw,
         "surface_size": contract.surface_size,
+        "service_provider": contract.service_provider,
+        "service_date_text": contract.service_date_text,
         "start_date": contract.start_date.isoformat() if contract.start_date else None,
         "expiry_date": contract.expiry_date.isoformat(),
         "expiry_unknown": contract.expiry_date == PLACEHOLDER_CONTRACT_EXPIRY,
@@ -218,6 +220,8 @@ async def create_contract(
         latitude=body.latitude,
         longitude=body.longitude,
         surface_size=body.surface_size.strip() if body.surface_size else None,
+        service_provider=body.service_provider,
+        service_date_text=body.service_date_text,
         start_date=body.start_date,
         expiry_date=expiry,
         monthly_rent_net=body.monthly_rent_net,
@@ -271,6 +275,10 @@ async def update_contract(
     if "surface_size" in updates:
         v = updates["surface_size"]
         contract.surface_size = v.strip() if v else None
+    if "service_provider" in updates:
+        contract.service_provider = updates["service_provider"]
+    if "service_date_text" in updates:
+        contract.service_date_text = updates["service_date_text"]
     if "start_date" in updates:
         contract.start_date = updates["start_date"]
     if "monthly_rent_net" in updates:

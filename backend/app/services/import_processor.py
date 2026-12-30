@@ -17,11 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.constants import PLACEHOLDER_CONTRACT_EXPIRY
 from app.core.config import get_settings
 from app.models.models import BillboardType, Contract, ImportColumnMapping, ImportRow, ImportRowStatus, ImportSession, ImportStatus
-from app.schemas.imports import ImportExecuteResponse, ImportMappingConfirmationRequest
+from app.schemas.imports import ImportExecuteResponse, ImportMappingConfirmationRequest, ServiceSummary
 from app.services.custom_columns import compute_active_columns_for_contracts
 from app.services.import_excel import is_noise_import_row, is_probable_summary_raw_row
 from app.services.import_guesser import parse_date, parse_decimal
 from app.services.llm_gateway import chat_json_with_fallback
+from app.services.import_service_sheet import (
+    apply_service_sheets, classify_service_origins, combine_service_summaries, is_service_row,
+)
 
 MISSING_ADVERTISER_PLACEHOLDER = "DO_UZUPELNIENIA"
 LP_COLUMN_TOKENS = frozenset({"l.p", "lp", "l_p", "l p"})
@@ -504,6 +507,8 @@ async def confirm_mapping_and_import(
     *,
     user_id: str,
     organization_id: str,
+    commit: bool = True,
+    defer_services: bool = False,
 ) -> ImportExecuteResponse:
     """Merge-only import into the organization's shared portfolio.
 
@@ -513,6 +518,21 @@ async def confirm_mapping_and_import(
     session = await db.get(ImportSession, payload.session_id)
     if session is None or session.organization_id != organization_id:
         raise ValueError("Import session not found.")
+
+    try:
+        storage_payload = json.loads(session.storage_path or "{}")
+    except json.JSONDecodeError as exc:
+        raise ValueError("Stored import session payload is invalid JSON.") from exc
+    source_rows = storage_payload.get("all_rows")
+    if not isinstance(source_rows, list):
+        raise ValueError("Import session has no parsed source rows. Re-upload the file and try again.")
+    # Older sessions may have put service rows into the rental payload. Do not delete
+    # their provenance or try to reconstruct physical row numbers; require a fresh upload.
+    if any(
+        isinstance(row, dict) and is_service_row(row)
+        for row in source_rows
+    ):
+        raise ValueError("Legacy service session must be re-uploaded.")
 
     existing_mappings = (
         await db.execute(
@@ -535,6 +555,18 @@ async def confirm_mapping_and_import(
 
     session.status = ImportStatus.confirmed
 
+    linked_source_rows = (
+        await db.execute(
+            select(ImportRow.source_row_number, ImportRow.raw_payload, ImportRow.contract_id)
+            .join(ImportSession, ImportSession.id == ImportRow.import_session_id)
+            .where(
+                ImportSession.organization_id == organization_id,
+                ImportSession.original_file_name == session.original_file_name,
+                ImportRow.organization_id == organization_id,
+                ImportRow.contract_id.is_not(None),
+            )
+        )
+    ).all()
     await db.execute(delete(ImportRow).where(ImportRow.import_session_id == payload.session_id))
 
     mapped_columns = _sanitize_mapping_dict(
@@ -562,16 +594,9 @@ async def confirm_mapping_and_import(
             item.source_column_name: item.transform_hint for item in override.mapping if item.transform_hint
         }
 
-    try:
-        storage_payload = json.loads(session.storage_path or "{}")
-    except json.JSONDecodeError as exc:
-        raise ValueError("Stored import session payload is invalid JSON.") from exc
-    source_rows = storage_payload.get("all_rows")
-    if not isinstance(source_rows, list):
-        raise ValueError("Import session has no parsed source rows. Re-upload the file and try again.")
-
     contracts_to_create: list[Contract] = []
     contracts_to_update: list[Contract] = []
+    row_links: list[tuple[ImportRow, Contract]] = []
     invalid_preview: list[dict[str, Any]] = []
     valid_rows = 0
     invalid_rows = 0
@@ -590,15 +615,23 @@ async def confirm_mapping_and_import(
         await db.execute(select(Contract).where(Contract.organization_id == organization_id))
     ).scalars().all()
     existing_by_key: dict[tuple[str, str], list[Contract]] = {}
+    existing_by_id = {contract.id: contract for contract in existing_contracts}
+    linked_by_source: dict[tuple[int, str], set[str]] = {}
+    for row_number, raw_payload, contract_id in linked_source_rows:
+        if contract_id is not None and isinstance(raw_payload, dict):
+            source_key = (row_number, json.dumps(raw_payload, ensure_ascii=False, sort_keys=True))
+            linked_by_source.setdefault(source_key, set()).add(contract_id)
     used_existing_contract_ids: set[str] = set()
+    service_ids, _ = await classify_service_origins(db, organization_id, existing_contracts)
     for contract in existing_contracts:
+        if contract.id in service_ids:
+            continue
         _register_contract_match_keys(existing_by_key, contract)
 
     mapped_target_fields = sorted(set(mapped_columns.values()))
     logger.info(
-        "import_confirm_start session_id=%s file_name=%s source_rows=%d mapped_columns=%d mapped_targets=%s sheet_overrides=%d existing_contracts=%d",
+        "import_confirm_start session_id=%s source_rows=%d mapped_columns=%d mapped_targets=%s sheet_overrides=%d existing_contracts=%d",
         session.id,
-        session.original_file_name,
         len(source_rows),
         len(mapped_columns),
         ",".join(mapped_target_fields) if mapped_target_fields else "-",
@@ -687,13 +720,26 @@ async def confirm_mapping_and_import(
         existing_contract: Contract | None = None
         if not validation_errors:
             try:
+                row_match_keys = _all_match_keys(normalized_payload)
                 existing_contract = _pick_matching_existing_contract(
                     existing_by_key=existing_by_key,
-                    row_match_keys=_all_match_keys(normalized_payload),
+                    row_match_keys=row_match_keys,
                     used_existing_contract_ids=used_existing_contract_ids,
                     source_file_name=session.original_file_name,
                     source_row_number=row_index,
                 )
+                if existing_contract is None and not row_match_keys:
+                    source_key = (row_index, json.dumps(_to_json_safe(raw_row), ensure_ascii=False, sort_keys=True))
+                    linked_ids = {
+                        contract_id for contract_id in linked_by_source.get(source_key, set())
+                        if contract_id in existing_by_id
+                        and contract_id not in used_existing_contract_ids
+                        and contract_id not in service_ids
+                    }
+                    if len(linked_ids) > 1:
+                        raise AmbiguousContractMatch(("source_row", ""), len(linked_ids))
+                    if linked_ids:
+                        existing_contract = existing_by_id[next(iter(linked_ids))]
             except AmbiguousContractMatch as exc:
                 ambiguous_rows += 1
                 validation_errors.append(
@@ -739,6 +785,7 @@ async def confirm_mapping_and_import(
             rows_without_dedupe_key += 1
 
         if existing_contract is not None:
+            row_links.append((import_row, existing_contract))
             rows_matched_existing += 1
             existing_contract.source_file_name = session.original_file_name
             existing_contract.source_row_number = row_index
@@ -808,6 +855,7 @@ async def confirm_mapping_and_import(
                 gps_coordinates_raw=normalized_payload.get("gps_coordinates"),
             )
             contracts_to_create.append(contract)
+            row_links.append((import_row, contract))
             if advertiser_fallback_applied and len(invalid_preview) < 10:
                 invalid_preview.append(
                     {
@@ -844,9 +892,8 @@ async def confirm_mapping_and_import(
             "max_group_size": int(max(repeated_groups) if repeated_groups else 0),
         }
     logger.info(
-        "import_confirm_summary session_id=%s file_name=%s total_rows=%d valid_rows=%d invalid_rows=%d imported_rows=%d created=%d updated=%d ambiguous=%d rows_without_dedupe_key=%d llm_repairs_used=%d gps_values_total=%d gps_pair_resolved=%d gps_invalid_format=%d validation_top=%s dedupe_collisions=%s",
+        "import_confirm_summary session_id=%s total_rows=%d valid_rows=%d invalid_rows=%d imported_rows=%d created=%d updated=%d ambiguous=%d rows_without_dupe_key=%d llm_repairs_used=%d gps_values_total=%d gps_pair_resolved=%d gps_invalid_format=%d validation_top=%s dedupe_collisions=%s",
         session.id,
-        session.original_file_name,
         session.total_rows,
         session.valid_rows,
         session.invalid_rows,
@@ -864,6 +911,8 @@ async def confirm_mapping_and_import(
     )
 
     await db.flush()
+    for import_row, contract in row_links:
+        import_row.contract_id = contract.id
     if contracts_to_create:
         await compute_active_columns_for_contracts(
             db=db,
@@ -872,9 +921,7 @@ async def confirm_mapping_and_import(
             contracts=contracts_to_create,
         )
 
-    await db.commit()
-
-    return ImportExecuteResponse(
+    result = ImportExecuteResponse(
         session_id=session.id,
         status=session.status.value,
         total_rows=session.total_rows,
@@ -884,3 +931,37 @@ async def confirm_mapping_and_import(
         ambiguous_rows=ambiguous_rows,
         errors_preview=invalid_preview,
     )
+    if not defer_services:
+        await finish_service_import(db, session, storage_payload, result, organization_id)
+    if commit:
+        await db.commit()
+    return result
+
+
+async def finish_service_import(
+    db: AsyncSession,
+    session: ImportSession,
+    storage_payload: dict[str, Any],
+    result: ImportExecuteResponse,
+    organization_id: str,
+    summary: ServiceSummary | None = None,
+) -> None:
+    sheets = storage_payload.get("service_sheets") or []
+    if not sheets:
+        return
+    if summary is None:
+        await db.flush()
+        summary = combine_service_summaries(await apply_service_sheets(db, organization_id, sheets))
+    failures = summary.unmatched + summary.ambiguous + summary.invalid + summary.conflicts
+    service_rows = summary.matched + failures
+    result.service_summary = summary
+    result.total_rows += service_rows
+    result.valid_rows += summary.matched
+    result.invalid_rows += failures
+    result.imported_rows += summary.matched
+    result.status = "completed" if result.imported_rows else "failed"
+    session.total_rows = result.total_rows
+    session.valid_rows = result.valid_rows
+    session.invalid_rows = result.invalid_rows
+    session.imported_rows = result.imported_rows
+    session.status = ImportStatus(result.status)
