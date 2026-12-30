@@ -1,5 +1,25 @@
 import { eachMonthOfInterval, format, startOfMonth } from "date-fns";
 import { pl } from "date-fns/locale";
+import type { Billboard } from "./mock-data";
+
+export function billboardTypeFromBackend(value: string | null | undefined): Billboard["type"] {
+  switch (value?.trim().toLowerCase()) {
+    case "led":
+      return "LED";
+    case "backlight":
+      return "Backlight";
+    case "frontlight":
+      return "Frontlight";
+    case "citylight":
+      return "Citylight";
+    case "classic":
+      return "Klasyczny";
+    case "other":
+      return "Inny";
+    default:
+      return "—";
+  }
+}
 
 export type PaymentMonth = {
   key: string;
