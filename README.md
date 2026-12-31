@@ -67,6 +67,40 @@ delete existing contracts.
 - New column creation recomputes values for existing contracts
 - Results are exposed in `/contracts` list view (`pending` / `computed` / `failed`)
 
+### 5) Location hypotheses and Street View
+
+- Inventory and Map use real surface sizes and billboard types; authenticated map records no
+  longer receive fixed, format-based impression counts. Approximate map positions remain
+  explicitly approximate and cannot be used for Street View or an LLM assessment.
+- Street View opens a Google Maps panorama link for valid stored or parsed coordinates.
+  No Maps API key or paid API is needed. Coordinates are sent to Google only when the link is
+  opened; panorama availability, orientation and capture date are not verified by BillboardHub.
+- `GET /contracts/{id}/location-assessment` only reads the stored assessment.
+  A member or administrator can explicitly consent to
+  `POST /contracts/{id}/location-assessment` with `{"consent": true}`.
+  Only coordinates and city are sent to the configured primary LLM provider, not client
+  names, notes, photos, prices or contract identifiers. The call may incur provider charges.
+- Each contract has one persisted attempt: `pending`, `ready` or `failed`. Reopening a panel,
+  repeated requests and concurrent generation requests do not start another LLM call.
+  Provider failures and interrupted pending attempts are explicit; there is no automatic
+  retry or fallback provider. A changed location marks the result stale rather than
+  silently generating a new estimate. An older ready result without an impression range may
+  be replaced once with explicit consent and `{"consent": true, "replace_incomplete": true}`.
+- The displayed daily impression figure is the rounded midpoint of an illustrative LLM range.
+  It is an **unverified scenario based on assumptions**, not a traffic estimate, forecast or
+  physical-visibility inspection. The model may fail to supply a number; an unknown result is
+  not replaced with a fabricated fallback. True visibility requires orientation, obstruction
+  and inspection data.
+- The net-rent scenario uses `monthly net rent / 30 / hypothetical daily impressions * 1000`.
+  It uses the contract currency and current rent, and is unavailable for stale hypotheses
+  or unknown/negative rent. A zero impression bound leaves the corresponding cost bound
+  unknown; a remaining finite bound is shown explicitly as a minimum or maximum.
+  It is not advertising revenue, market value, ROI or a recommendation to buy.
+- PostgreSQL deployments must apply Alembic revision `0005` before starting the new backend.
+  SQLite creates the new table locally. Do not backfill old mock impression values.
+  Configure the primary LLM provider before requesting an assessment. Reading existing
+  contracts and following Street View links do not require LLM credentials.
+
 ## Local Development
 
 ### Option A: Docker Compose (recommended)
@@ -130,6 +164,12 @@ Git commit hook (no push) runs automatically via Husky and executes:
 Notes:
 
 - `dev:all` runs the active Vite frontend at `http://localhost:5173` and backend at `http://localhost:8000`.
+- In Inventory, open a billboard's details to see the AI location-potential and daily-impression
+  hypotheses. Generation requires exact coordinates, a member or admin role, and explicit consent
+  to a potentially paid LLM call. These are low-confidence estimates, not measured visibility.
+  Restart the backend after updating its code if the assessment endpoint is unavailable.
+- Inventory assumes PLN when a contract response has no currency; explicitly supplied currencies
+  are preserved.
 
 ### Cursor Cloud Agent bootstrap
 

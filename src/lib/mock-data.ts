@@ -1,3 +1,6 @@
+import type { CoordinateSource } from "./map-coordinates";
+import type { LocationAssessmentSummary } from "./location-assessment";
+
 // Realistic mockup data for a Podlaskie / Białystok outdoor advertising operator.
 
 export type ContractStatus = "active" | "expiring_soon" | "critical" | "vacant";
@@ -9,10 +12,12 @@ export interface Billboard {
   address: string;
   lat: number;
   lng: number;
-  type: "Backlight" | "LED" | "Frontlight" | "Citylight" | "—";
+  coordinateSource?: CoordinateSource;
+  type: "Backlight" | "LED" | "Frontlight" | "Citylight" | "Klasyczny" | "Inny" | "—";
   size: string; // 12x4 m
   monthlyPrice: number; // PLN
   monthlyPriceKnown?: boolean;
+  currency?: string;
   status: ContractStatus;
   client?: string;
   clientLogo?: string;
@@ -22,6 +27,7 @@ export interface Billboard {
   expiryUnknown?: boolean;
   creativePhoto: string; // URL
   dailyImpressions?: number;
+  locationAssessment?: LocationAssessmentSummary;
 }
 
 const photo = (seed: string) =>

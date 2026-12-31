@@ -10,8 +10,8 @@ import { isDemoMode } from "@/lib/demo";
 import { requireSessionForAppRoute } from "@/lib/require-session";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
-import { resolveMapCoordinates } from "@/lib/map-coordinates";
-import { contractStatusFromBackend } from "@/lib/contract-utils";
+import { resolveBillboardCoordinates } from "@/lib/map-coordinates";
+import { billboardTypeFromBackend, contractStatusFromBackend } from "@/lib/contract-utils";
 
 export const Route = createFileRoute("/map")({
   beforeLoad: () => requireSessionForAppRoute(),
@@ -52,6 +52,8 @@ type BackendContract = {
   monthly_rent_net: number | null;
   gps_coordinates_raw?: string | null;
   photo_url?: string | null;
+  surface_size?: string | null;
+  currency?: string;
 };
 
 type ContractsResponse = {
@@ -95,27 +97,6 @@ const ADDRESS_FALLBACK_RULES: AddressFallbackRule[] = [
     coords: { lat: 53.8206, lng: 22.3509 },
   },
 ];
-
-function mapBillboardType(value: string | null): Billboard["type"] {
-  if (value === "led") return "LED";
-  if (value === "backlight") return "Backlight";
-  if (value === "citylight") return "Citylight";
-  return "Frontlight";
-}
-
-function defaultSize(type: Billboard["type"]): string {
-  if (type === "Citylight") return "1.2 x 1.8 m";
-  if (type === "Backlight") return "6 x 3 m";
-  if (type === "LED") return "12 x 4 m";
-  return "12 x 3 m";
-}
-
-function estimateImpressions(type: Billboard["type"]): number {
-  if (type === "LED") return 50000;
-  if (type === "Backlight") return 28000;
-  if (type === "Citylight") return 12000;
-  return 24000;
-}
 
 function hash01(value: string): number {
   let hash = 0;
@@ -206,8 +187,7 @@ function MapPage() {
     if (demo) return billboards;
     return backendRows
       .map((item): Billboard | null => {
-        const type = mapBillboardType(item.billboard_type);
-        const coords = resolveMapCoordinates(
+        const coords = resolveBillboardCoordinates(
           item.latitude,
           item.longitude,
           item.gps_coordinates_raw,
@@ -225,10 +205,12 @@ function MapPage() {
           address: item.location_address || "Adres z umowy",
           lat: coords.lat,
           lng: coords.lng,
-          type,
-          size: defaultSize(type),
+          coordinateSource: coords.source,
+          type: billboardTypeFromBackend(item.billboard_type),
+          size: item.surface_size?.trim() || "—",
           monthlyPrice: item.monthly_rent_net || 0,
           monthlyPriceKnown: typeof item.monthly_rent_net === "number",
+          currency: item.currency,
           status: contractStatusFromBackend(
             item.contract_status,
             item.expiry_date,
@@ -239,7 +221,6 @@ function MapPage() {
           contractEnd: item.expiry_unknown ? undefined : item.expiry_date,
           expiryUnknown: Boolean(item.expiry_unknown),
           creativePhoto: item.photo_url?.trim() || "",
-          dailyImpressions: estimateImpressions(type),
         };
       })
       .filter((row): row is Billboard => Boolean(row));

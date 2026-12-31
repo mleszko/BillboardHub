@@ -97,3 +97,8 @@ async def init_db() -> None:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_contract_columns)
         await conn.run_sync(_ensure_organization_columns)
+        # Composite tenant FK for assessments, including older local databases.
+        await conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_contracts_id_organization_id "
+            "ON contracts (id, organization_id)"
+        ))

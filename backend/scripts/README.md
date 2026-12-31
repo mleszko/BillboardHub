@@ -4,6 +4,27 @@ Skrypty eksportu i backupu są samodzielne: tylko czytają bazę (`DATABASE_URL`
 Nie zmieniają schematu ani danych. Wyjątkiem są `backfill_organizations` (sekcja 3) i `add_org_member` (sekcja 4), które zapisują dane tylko z `--apply`.
 Wszystkie skrypty uruchamiaj z katalogu `backend/`.
 
+## Ocena potencjału lokalizacji (API, migracja 0005)
+
+Po wdrożonym `0004` uruchom w zatwierdzonym środowisku `alembic upgrade 0005` przed startem
+nowego backendu PostgreSQL. Migracja jest addytywna, włącza RLS nowej tabeli bez publicznych
+polityk; API wymaga serwerowej roli DB. SQLite lokalnie tworzy tabelę przez ORM przy starcie.
+Nie zmienia to wcześniejszej kolejności backfillu organizacji.
+
+`GET /contracts/{id}/location-assessment` tylko czyta; `POST` wymaga roli member/admin
+i dokładnie `{"consent":true}`. Tylko dokładne poprawne współrzędne (lub surowe GPS `lat,lng`)
+i miasto trafiają do głównego dostawcy LLM. Bez retry, fallbacku, harmonogramu ani regeneracji.
+Rezerwacja `pending` jest zatwierdzana przed HTTP; unikalność umowy ogranicza próbę do jednej.
+`ready`, `failed` i `pending` są zwracane z cache. Awaria procesu może pozostawić jawne
+`pending` bezterminowo. Zmiana wejść/metody daje `stale:true`, ale POST nie ponawia generowania.
+
+To **hipotetyczny potencjał lokalizacji o niskiej pewności**, nie pomiar ruchu ani fizycznej
+widoczności. Widoczność wymaga orientacji, oceny przeszkód i inspekcji. Nieznane dane są null.
+Koszt za tysiąc jest scenariuszem kosztu **czynszu netto**: czynsz/30*1000/hipotetyczne
+dzienne ekspozycje, nie ceną reklamy ani ROI; nie jest dostępny dla stale/niegotowych wyników,
+ujemnego/nieznanego czynszu lub niepozytywnego mianownika. Waluta pochodzi z umowy.
+Testy używają stubów gateway i izolowanych baz, bez wywołań LLM.
+
 ## 0. Skąd eksport bierze plik klienta
 
 Przy każdym uploadzie pliku do importu (`/imports/guess-mapping` i `/imports/guess-mapping-batch`)

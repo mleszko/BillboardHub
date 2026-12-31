@@ -1,5 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.location_assessment import LocationAssessmentSummary
+
 
 CANONICAL_FIELDS = [
     "contract_number",
@@ -166,6 +168,7 @@ class ImportExecuteBatchResponse(BaseModel):
 
 
 class ContractsListItem(BaseModel):
+    currency: str = "PLN"
     id: str
     contract_number: str | None
     billboard_code: str | None = None
@@ -193,6 +196,7 @@ class ContractsListItem(BaseModel):
     contact_email: str | None = None
     notes: str | None = None
     photo_url: str | None = None
+    location_assessment: LocationAssessmentSummary
 
 
 class ContractCustomColumnItem(BaseModel):

@@ -11,10 +11,22 @@ from app.constants import PLACEHOLDER_CONTRACT_EXPIRY
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.membership import MembershipContext, get_current_membership, require_admin, require_writer
-from app.models.models import Contract, ContractCustomColumn, ContractCustomValue, ContractStatus
+from app.models.models import (
+    Contract,
+    ContractCustomColumn,
+    ContractCustomValue,
+    ContractLocationAssessment,
+    ContractStatus,
+)
 from app.schemas.contracts_write import ContractCreateBody, ContractUpdateBody
 from app.schemas.imports import ContractCustomColumnItem, ContractCustomValueItem, ContractsListResponse
+from app.schemas.location_assessment import (
+    LocationAssessmentConsent,
+    LocationAssessmentResponse,
+    LocationAssessmentSummary,
+)
 from app.services.import_processor import _coerce_billboard_type
+from app.services.location_assessment import assessment_response, generate_assessment, get_assessment
 
 router = APIRouter(prefix="/contracts", tags=["contracts"])
 
@@ -52,6 +64,7 @@ def _contract_to_dict(
         "expiry_unknown": contract.expiry_date == PLACEHOLDER_CONTRACT_EXPIRY,
         "contract_status": contract.contract_status.value,
         "monthly_rent_net": _decimal_to_float(contract.monthly_rent_net),
+        "currency": contract.currency,
         "total_contract_value_net": _decimal_to_float(contract.total_contract_value_net),
         "contact_person": contract.contact_person,
         "contact_phone": contract.contact_phone,
@@ -59,6 +72,20 @@ def _contract_to_dict(
         "notes": contract.notes,
         "photo_url": photo_url_override if photo_url_override is not None else contract.photo_url,
     }
+
+
+def _location_assessment_summary(
+    contract: Contract,
+    record: ContractLocationAssessment | None,
+) -> LocationAssessmentSummary:
+    assessment = assessment_response(contract, record)
+    return LocationAssessmentSummary(
+        status=assessment.status,
+        stale=assessment.stale,
+        daily_impressions_low=assessment.daily_impressions_low,
+        daily_impressions_high=assessment.daily_impressions_high,
+        location_score=assessment.location_score,
+    )
 
 
 def _resolve_create_expiry(body: ContractCreateBody) -> date:
@@ -129,6 +156,27 @@ async def _get_org_contract(db: AsyncSession, membership: MembershipContext, con
     return contract
 
 
+@router.get("/{contract_id}/location-assessment", response_model=LocationAssessmentResponse)
+async def read_location_assessment(
+    contract_id: str,
+    membership: MembershipContext = Depends(get_current_membership),
+    db: AsyncSession = Depends(get_db),
+) -> LocationAssessmentResponse:
+    contract = await _get_org_contract(db, membership, contract_id)
+    return assessment_response(contract, await get_assessment(db, contract))
+
+
+@router.post("/{contract_id}/location-assessment", response_model=LocationAssessmentResponse)
+async def create_location_assessment(
+    contract_id: str,
+    body: LocationAssessmentConsent,
+    membership: MembershipContext = Depends(require_writer),
+    db: AsyncSession = Depends(get_db),
+) -> LocationAssessmentResponse:
+    contract = await _get_org_contract(db, membership, contract_id)
+    return await generate_assessment(db, contract, replace_incomplete=body.replace_incomplete)
+
+
 @router.get("", response_model=ContractsListResponse)
 async def list_contracts(
     membership: MembershipContext = Depends(get_current_membership),
@@ -141,6 +189,16 @@ async def list_contracts(
         .limit(500)
     )
     contracts = contracts_result.scalars().all()
+
+    assessments_result = await db.execute(
+        select(ContractLocationAssessment).where(
+            ContractLocationAssessment.organization_id == membership.organization_id,
+            ContractLocationAssessment.contract_id.in_([contract.id for contract in contracts]),
+        )
+    )
+    assessments_by_contract = {
+        assessment.contract_id: assessment for assessment in assessments_result.scalars().all()
+    }
 
     columns_result = await db.execute(
         select(ContractCustomColumn)
@@ -182,6 +240,9 @@ async def list_contracts(
         items=[
             {
                 **_contract_to_dict(contract, photo_url_override=photo_url_by_contract.get(contract.id)),
+                "location_assessment": _location_assessment_summary(
+                    contract, assessments_by_contract.get(contract.id),
+                ),
                 "custom_values": {
                     column_id: ContractCustomValueItem(
                         status=stored_value.status.value,

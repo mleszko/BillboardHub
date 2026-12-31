@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Enum as SQLEnum, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Enum as SQLEnum, Float, ForeignKey, ForeignKeyConstraint, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.sqlite import JSON as SQLiteJSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -157,6 +157,7 @@ class OrganizationInvite(Base):
 
 class Contract(Base):
     __tablename__ = "contracts"
+    __table_args__ = (Index("uq_contracts_id_organization_id", "id", "organization_id", unique=True),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -200,6 +201,39 @@ class Contract(Base):
     custom_values: Mapped[list["ContractCustomValue"]] = relationship(
         back_populates="contract", cascade="all, delete-orphan"
     )
+
+
+class ContractLocationAssessment(Base):
+    __tablename__ = "contract_location_assessments"
+    __table_args__ = (
+        UniqueConstraint("contract_id", name="uq_contract_location_assessments_contract"),
+        ForeignKeyConstraint(
+            ["contract_id", "organization_id"], ["contracts.id", "contracts.organization_id"],
+            ondelete="CASCADE", name="fk_location_assessment_contract_tenant",
+        ),
+        CheckConstraint("status IN ('pending', 'ready', 'failed')", name="ck_location_assessment_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    contract_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id", ondelete="CASCADE",
+                               name="fk_location_assessment_organization"),
+        nullable=False, index=True,
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    input_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    method_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    daily_impressions_low: Mapped[float | None] = mapped_column(Float, nullable=True)
+    daily_impressions_high: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    assumptions: Mapped[list[str]] = mapped_column(SQLiteJSON, nullable=False, default=list)
+    missing_data: Mapped[list[str]] = mapped_column(SQLiteJSON, nullable=False, default=list)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
 
 
 class ContractCustomColumn(Base):

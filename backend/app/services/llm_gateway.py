@@ -63,7 +63,7 @@ def _anthropic_chat_json(
         timeout=45.0,
     )
     if response.status_code >= 400:
-        raise LLMGatewayError(f"anthropic {response.status_code}: {response.text}")
+        raise LLMGatewayError(f"anthropic HTTP {response.status_code}")
     data = response.json()
     content_blocks = data.get("content", [])
     raw_text = "".join(block.get("text", "") for block in content_blocks if isinstance(block, dict))
@@ -98,7 +98,7 @@ def _mistral_chat_json(
         timeout=45.0,
     )
     if response.status_code >= 400:
-        raise LLMGatewayError(f"mistral {response.status_code}: {response.text}")
+        raise LLMGatewayError(f"mistral HTTP {response.status_code}")
     data = response.json()
     raw_text = data["choices"][0]["message"]["content"]
     return _extract_json_object(raw_text)
@@ -173,3 +173,39 @@ def chat_json_with_fallback(
             errors.append(f"{provider}: {exc}")
 
     raise LLMGatewayError("All configured LLM providers failed: " + " | ".join(errors))
+
+
+def primary_model_name(*, use_case: str) -> str:
+    settings = get_settings()
+    provider = settings.llm_primary_provider.strip().lower()
+    if provider not in {"anthropic", "mistral"}:
+        raise LLMGatewayError("Unsupported primary LLM provider.")
+    suffix = "import" if use_case == "import" else "hubert"
+    model = getattr(settings, f"{provider}_model_{suffix}")
+    if not isinstance(model, str) or not model.strip() or len(model) > 100:
+        raise LLMGatewayError("Invalid primary LLM model configuration.")
+    return model
+
+
+def chat_json_once(
+    *,
+    use_case: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.2,
+) -> tuple[dict[str, Any], str]:
+    """One primary-provider request only; all expected upstream errors are sanitized."""
+    primary_model_name(use_case=use_case)
+    try:
+        payload, model = _call_provider(
+            provider=get_settings().llm_primary_provider,
+            use_case=use_case,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+        )
+        if not isinstance(payload, dict):
+            raise LLMGatewayError("Invalid LLM response.")
+        return payload, model
+    except (LLMGatewayError, httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise LLMGatewayError("Primary LLM request failed or returned an invalid response.") from exc

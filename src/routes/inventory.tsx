@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AppShell } from "@/components/AppShell";
 import { Card, CardContent } from "@/components/ui/card";
-import { billboards, formatPLN } from "@/lib/mock-data";
+import { billboards } from "@/lib/mock-data";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Input } from "@/components/ui/input";
 import { Search, MapPin, LoaderCircle, TriangleAlert, ImageOff } from "lucide-react";
@@ -12,8 +12,14 @@ import { requireSessionForAppRoute } from "@/lib/require-session";
 import { isDemoMode } from "@/lib/demo";
 import { useProtectedApiReady } from "@/hooks/use-protected-api-ready";
 import { getBackendAuthHeaders } from "@/lib/backend-auth";
-import { contractStatusFromBackend } from "@/lib/contract-utils";
+import { billboardTypeFromBackend, contractStatusFromBackend } from "@/lib/contract-utils";
+import { resolveBillboardCoordinates } from "@/lib/map-coordinates";
 import type { Billboard } from "@/lib/mock-data";
+import {
+  formatRent,
+  impressionScenarioPoint,
+  type LocationAssessmentSummary,
+} from "@/lib/location-assessment";
 
 type BackendContract = {
   id: string;
@@ -33,6 +39,9 @@ type BackendContract = {
   photo_url?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  gps_coordinates_raw?: string | null;
+  currency?: string;
+  location_assessment?: LocationAssessmentSummary;
 };
 
 type ContractsResponse = {
@@ -84,6 +93,35 @@ function InventoryImage({ billboard }: { billboard: Billboard }) {
   );
 }
 
+function InventoryAssessmentMetrics({ assessment }: { assessment?: LocationAssessmentSummary }) {
+  const impressionPoint =
+    assessment?.status === "ready" && !assessment.stale
+      ? impressionScenarioPoint(assessment.daily_impressions_low, assessment.daily_impressions_high)
+      : null;
+  const unavailable = assessment?.stale ? "Nieaktualne" : "Brak oszacowania";
+  const score =
+    assessment?.status === "ready" && !assessment.stale && assessment.location_score !== null
+      ? `${assessment.location_score} / 100`
+      : assessment?.stale
+        ? "Nieaktualne"
+        : "Brak oceny";
+
+  return (
+    <dl className="space-y-1 border-t pt-2 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <dt className="min-w-0 text-muted-foreground">Hipotetyczne odsłony / dzień (AI)</dt>
+        <dd className="shrink-0 font-semibold tabular-nums">
+          {impressionPoint !== null ? `≈ ${impressionPoint.toLocaleString("pl-PL")}` : unavailable}
+        </dd>
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <dt className="min-w-0 text-muted-foreground">Potencjał lokalizacji (AI)</dt>
+        <dd className="shrink-0 font-semibold tabular-nums">{score}</dd>
+      </div>
+    </dl>
+  );
+}
+
 function InventoryPage() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "vacant" | "critical">("all");
@@ -124,16 +162,12 @@ function InventoryPage() {
         if (!alive) return;
 
         const rows = (payload.items ?? []).map<Billboard>((item) => {
-          const type =
-            item.billboard_type === "led"
-              ? "LED"
-              : item.billboard_type === "backlight"
-                ? "Backlight"
-                : item.billboard_type === "citylight"
-                  ? "Citylight"
-                  : item.billboard_type === "frontlight"
-                    ? "Frontlight"
-                    : "—";
+          const coords = resolveBillboardCoordinates(
+            item.latitude ?? null,
+            item.longitude ?? null,
+            item.gps_coordinates_raw,
+            () => null,
+          );
 
           return {
             id: item.id,
@@ -144,12 +178,15 @@ function InventoryPage() {
               `CTR-${item.id.slice(0, 8).toUpperCase()}`,
             city: item.city?.trim() || "—",
             address: item.location_address?.trim() || "—",
-            lat: typeof item.latitude === "number" ? item.latitude : 0,
-            lng: typeof item.longitude === "number" ? item.longitude : 0,
-            type,
+            lat: coords?.lat ?? 0,
+            lng: coords?.lng ?? 0,
+            coordinateSource: coords?.source ?? "unknown",
+            type: billboardTypeFromBackend(item.billboard_type),
             size: item.surface_size?.trim() || "—",
             monthlyPrice: typeof item.monthly_rent_net === "number" ? item.monthly_rent_net : 0,
             monthlyPriceKnown: typeof item.monthly_rent_net === "number",
+            currency: item.currency,
+            locationAssessment: item.location_assessment,
             status: contractStatusFromBackend(
               item.contract_status || "",
               item.expiry_date,
@@ -289,9 +326,13 @@ function InventoryPage() {
                     <div className="text-sm font-semibold tabular-nums">
                       {b.monthlyPriceKnown === false
                         ? "Cena niedostępna"
-                        : formatPLN(b.monthlyPrice)}
+                        : formatRent(b.monthlyPrice, b.currency)}
                     </div>
                   </div>
+                  <InventoryAssessmentMetrics assessment={b.locationAssessment} />
+                  <p className="text-xs text-muted-foreground">
+                    Ocena lokalizacji i odsłony (AI) — otwórz szczegóły
+                  </p>
                 </CardContent>
               </Card>
             ))}
