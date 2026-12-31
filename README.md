@@ -84,10 +84,13 @@ delete existing contracts.
   repeated requests and concurrent generation requests do not start another LLM call.
   Provider failures and interrupted pending attempts are explicit; there is no automatic
   retry or fallback provider. A changed location marks the result stale rather than
-  silently generating a new estimate.
-- Impression ranges and the location-potential score are **low-confidence LLM hypotheses**,
-  not traffic measurements or physical-visibility inspections. The model can return unknown
-  values. True visibility requires orientation, obstruction and inspection data.
+  silently generating a new estimate. An older ready result without an impression range may
+  be replaced once with explicit consent and `{"consent": true, "replace_incomplete": true}`.
+- The displayed daily impression figure is the rounded midpoint of an illustrative LLM range.
+  It is an **unverified scenario based on assumptions**, not a traffic estimate, forecast or
+  physical-visibility inspection. The model may fail to supply a number; an unknown result is
+  not replaced with a fabricated fallback. True visibility requires orientation, obstruction
+  and inspection data.
 - The net-rent scenario uses `monthly net rent / 30 / hypothetical daily impressions * 1000`.
   It uses the contract currency and current rent, and is unavailable for stale hypotheses
   or unknown/negative rent. A zero impression bound leaves the corresponding cost bound
@@ -161,6 +164,12 @@ Git commit hook (no push) runs automatically via Husky and executes:
 Notes:
 
 - `dev:all` runs the active Vite frontend at `http://localhost:5173` and backend at `http://localhost:8000`.
+- In Inventory, open a billboard's details to see the AI location-potential and daily-impression
+  hypotheses. Generation requires exact coordinates, a member or admin role, and explicit consent
+  to a potentially paid LLM call. These are low-confidence estimates, not measured visibility.
+  Restart the backend after updating its code if the assessment endpoint is unavailable.
+- Inventory assumes PLN when a contract response has no currency; explicitly supplied currencies
+  are preserved.
 
 ### Cursor Cloud Agent bootstrap
 

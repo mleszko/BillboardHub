@@ -9,6 +9,7 @@ BoundedText = Annotated[str, Field(strict=True, min_length=1, max_length=500)]
 class LocationAssessmentConsent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     consent: StrictBool
+    replace_incomplete: StrictBool = False
 
     @model_validator(mode="after")
     def require_consent(self) -> Self:
@@ -47,3 +48,11 @@ class LocationAssessmentResponse(LocationEstimate):
     monthly_rent_net: float | None
     rent_per_thousand_low: float | None
     rent_per_thousand_high: float | None
+
+
+class LocationAssessmentSummary(BaseModel):
+    status: Literal["not_generated", "pending", "ready", "failed"]
+    stale: bool
+    daily_impressions_low: NonnegativeNumber | None
+    daily_impressions_high: NonnegativeNumber | None
+    location_score: Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)] | None

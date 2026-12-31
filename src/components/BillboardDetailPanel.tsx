@@ -11,7 +11,6 @@ import { useEffect, useState } from "react";
 import { streetViewUrl } from "@/lib/street-view";
 import { LocationAssessmentPanel } from "./LocationAssessmentPanel";
 import { formatRent } from "@/lib/location-assessment";
-import { isDemoMode } from "@/lib/demo";
 
 interface Props {
   billboard: Billboard | null;
@@ -52,18 +51,12 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
     Number.isFinite(expiryTime) && !billboard.expiryUnknown
       ? Math.ceil((expiryTime - Date.now()) / (1000 * 60 * 60 * 24))
       : null;
-  const totalDays =
-    billboard.contractStart && billboard.contractEnd
-      ? Math.max(
-          1,
-          Math.ceil(
-            (new Date(billboard.contractEnd).getTime() -
-              new Date(billboard.contractStart).getTime()) /
-              (1000 * 60 * 60 * 24),
-          ),
-        )
-      : 365;
-  const progress = days !== null ? Math.max(0, Math.min(100, (days / totalDays) * 100)) : 0;
+  const startTime = billboard.contractStart ? new Date(billboard.contractStart).getTime() : NaN;
+  const totalDays = (expiryTime - startTime) / (1000 * 60 * 60 * 24);
+  const progress =
+    days !== null && Number.isFinite(totalDays) && totalDays > 0
+      ? Math.max(0, Math.min(100, (days / totalDays) * 100))
+      : null;
   const panoramaUrl = streetViewUrl(billboard.lat, billboard.lng, billboard.coordinateSource);
 
   const content = (
@@ -97,10 +90,7 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
             value={
               billboard.monthlyPriceKnown === false
                 ? "Niedostępna"
-                : formatRent(
-                    billboard.monthlyPrice,
-                    billboard.currency ?? (isDemoMode() ? "PLN" : undefined),
-                  )
+                : formatRent(billboard.monthlyPrice, billboard.currency)
             }
           />
         </div>
@@ -119,7 +109,7 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
                 {days !== null ? (days < 0 ? "Wygasła" : `${days} dni`) : "—"}
               </span>
             </div>
-            <Progress value={progress} className="h-2" />
+            {progress !== null && <Progress value={progress} className="h-2" />}
             <div className="mt-2 flex justify-between text-[11px] text-muted-foreground">
               <span>
                 {billboard.contractStart && format(new Date(billboard.contractStart), "dd.MM.yyyy")}

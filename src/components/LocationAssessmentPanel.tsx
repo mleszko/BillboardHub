@@ -9,6 +9,7 @@ import { apiErrorMessage } from "@/lib/api-errors";
 import { isDemoMode } from "@/lib/demo";
 import {
   formatRentRange,
+  impressionScenarioPoint,
   locationAssessmentSchema,
   type LocationAssessment,
 } from "@/lib/location-assessment";
@@ -34,6 +35,13 @@ export function LocationAssessmentPanel({
   const { role } = useOrgMembership();
   const demo = isDemoMode();
   const canGenerate = role === "admin" || role === "member";
+  const replaceIncomplete =
+    assessment?.status === "ready" &&
+    assessment.daily_impressions_low === null &&
+    assessment.daily_impressions_high === null;
+  const impressionPoint = assessment
+    ? impressionScenarioPoint(assessment.daily_impressions_low, assessment.daily_impressions_high)
+    : null;
 
   useEffect(() => {
     if (demo || !apiReady) return;
@@ -50,6 +58,11 @@ export function LocationAssessmentPanel({
           },
         );
         if (!response.ok) {
+          if (response.status === 404) {
+            throw new Error(
+              "Nie znaleziono oceny lub backend nie obsługuje tej funkcji. Sprawdź umowę i uruchom ponownie aktualny backend.",
+            );
+          }
           throw new Error(
             await apiErrorMessage(response, "Nie udało się pobrać oceny lokalizacji."),
           );
@@ -78,7 +91,7 @@ export function LocationAssessmentPanel({
       const response = await fetch(`${API_BASE_URL}/contracts/${contractId}/location-assessment`, {
         method: "POST",
         headers: { ...(await getBackendAuthHeadersOrThrow()), "Content-Type": "application/json" },
-        body: JSON.stringify({ consent: true }),
+        body: JSON.stringify({ consent: true, replace_incomplete: replaceIncomplete }),
       });
       if (!response.ok) {
         throw new Error(
@@ -99,16 +112,36 @@ export function LocationAssessmentPanel({
   return (
     <section
       className="space-y-3 rounded-lg border bg-card p-4"
-      aria-label="Hipoteza lokalizacji LLM"
+      aria-label="Ocena lokalizacji i odsłony AI"
     >
       <h3 className="flex items-center gap-2 text-sm font-medium">
         <Sparkles className="h-4 w-4" />
-        Hipoteza lokalizacji LLM
+        Ocena lokalizacji i odsłony (AI)
       </h3>
       <p className="text-xs text-muted-foreground">
-        Niska pewność. LLM nie mierzy ruchu ani widoczności i nie sprawdza aktualnych zdjęć. Wyniki
-        są scenariuszem na podstawie lokalizacji, nie pomiarem ani rekomendacją inwestycyjną.
+        Scenariusz AI oparty na założeniach, niezweryfikowany pomiarami. Nie jest prognozą ruchu ani
+        rzeczywistej widoczności nośnika.
       </p>
+      <dl className="space-y-2 text-xs">
+        <div>
+          <dt className="text-muted-foreground">Hipotetyczne odsłony / dzień (AI)</dt>
+          <dd className="font-semibold">
+            {assessment?.status === "ready" && impressionPoint !== null
+              ? `≈ ${impressionPoint.toLocaleString("pl-PL")}`
+              : "Brak oszacowania"}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">
+            Potencjał lokalizacji (AI), nie widoczność nośnika
+          </dt>
+          <dd className="font-semibold">
+            {assessment?.status === "ready" && assessment.location_score !== null
+              ? `${assessment.location_score} / 100`
+              : "Brak oceny"}
+          </dd>
+        </div>
+      </dl>
       {demo ? (
         <p className="text-xs text-muted-foreground">W demo nie wykonujemy wywołań LLM.</p>
       ) : (
@@ -138,27 +171,8 @@ export function LocationAssessmentPanel({
             <>
               <dl className="space-y-2 text-xs">
                 <div>
-                  <dt className="text-muted-foreground">Hipoteza odsłon / dzień</dt>
-                  <dd className="font-semibold">
-                    {assessment.daily_impressions_low !== null &&
-                    assessment.daily_impressions_high !== null
-                      ? `${assessment.daily_impressions_low.toLocaleString("pl-PL")} – ${assessment.daily_impressions_high.toLocaleString("pl-PL")}`
-                      : "Brak podstaw do estymacji"}
-                  </dd>
-                </div>
-                <div>
                   <dt className="text-muted-foreground">
-                    Potencjał lokalizacji (LLM), nie widoczność nośnika
-                  </dt>
-                  <dd className="font-semibold">
-                    {assessment.location_score !== null
-                      ? `${assessment.location_score} / 100`
-                      : "Brak danych"}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">
-                    Scenariusz kosztu najmu netto / 1000 hipotetycznych odsłon
+                    Scenariusz kosztu najmu netto / 1000 hipotetycznych odsłon (AI)
                   </dt>
                   <dd className="font-semibold">
                     {assessment.stale
@@ -171,37 +185,48 @@ export function LocationAssessmentPanel({
                   </dd>
                 </div>
               </dl>
-              <p className="text-xs text-muted-foreground">
-                Wzór scenariusza: miesięczny najem netto ÷ 30 ÷ hipotetyczne odsłony dzienne × 1000.
-                To koszt najmu, nie cena reklamy, ROI ani ocena „dobra oferta”.
-              </p>
-              {assessment.reasoning && <p className="text-xs">{assessment.reasoning}</p>}
-              {assessment.assumptions.length > 0 && (
-                <div className="text-xs">
-                  <h4 className="font-medium">Założenia</h4>
-                  <ul className="list-disc space-y-1 pl-4">
-                    {assessment.assumptions.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {assessment.missing_data.length > 0 && (
-                <div className="text-xs">
-                  <h4 className="font-medium">Brakujące dane</h4>
-                  <ul className="list-disc space-y-1 pl-4">
-                    {assessment.missing_data.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <p className="text-xs text-muted-foreground">
-                Źródło: {assessment.model ?? "LLM"} ·{" "}
-                {assessment.method_version ?? "metoda nieznana"}
-                {assessment.generated_at &&
-                  ` · ${new Date(assessment.generated_at).toLocaleString("pl-PL")}`}
-              </p>
+              <details className="space-y-2 text-xs">
+                <summary className="cursor-pointer font-medium">Metoda i założenia (AI)</summary>
+                {impressionPoint !== null && (
+                  <p>
+                    Liczba powyżej to środek hipotetycznego zakresu{" "}
+                    {assessment.daily_impressions_low?.toLocaleString("pl-PL")} –{" "}
+                    {assessment.daily_impressions_high?.toLocaleString("pl-PL")} odsłon dziennie. To
+                    nie jest pomiar ani zweryfikowany szacunek.
+                  </p>
+                )}
+                <p className="text-muted-foreground">
+                  Koszt: miesięczny najem netto ÷ 30 ÷ hipotetyczne odsłony dzienne × 1000. To koszt
+                  najmu, nie cena reklamy ani ROI.
+                </p>
+                {assessment.reasoning && <p>{assessment.reasoning}</p>}
+                {assessment.assumptions.length > 0 && (
+                  <div>
+                    <h4 className="font-medium">Założenia (AI)</h4>
+                    <ul className="list-disc space-y-1 pl-4">
+                      {assessment.assumptions.map((item, index) => (
+                        <li key={index}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {assessment.missing_data.length > 0 && (
+                  <div>
+                    <h4 className="font-medium">Brakujące dane (AI)</h4>
+                    <ul className="list-disc space-y-1 pl-4">
+                      {assessment.missing_data.map((item, index) => (
+                        <li key={index}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <p className="text-muted-foreground">
+                  Model: {assessment.model ?? "LLM"} ·{" "}
+                  {assessment.method_version ?? "metoda nieznana"}
+                  {assessment.generated_at &&
+                    ` · ${new Date(assessment.generated_at).toLocaleString("pl-PL")}`}
+                </p>
+              </details>
             </>
           )}
           {assessment?.status === "pending" && (
@@ -220,9 +245,14 @@ export function LocationAssessmentPanel({
                 "Wyliczenie nie powiodło się. Kolejne wywołanie nie jest uruchamiane automatycznie."}
             </p>
           )}
-          {assessment?.status === "not_generated" &&
+          {(assessment?.status === "not_generated" || replaceIncomplete) &&
             (exactLocation && canGenerate ? (
               <>
+                <p className="text-xs text-muted-foreground">
+                  {replaceIncomplete
+                    ? "Poprzednia ocena nie zawiera liczby odsłon. Możesz zamówić nowy scenariusz."
+                    : "Ocena nie została jeszcze wyliczona."}
+                </p>
                 <label className="flex items-start gap-2 text-xs">
                   <Checkbox
                     checked={consent}
@@ -240,7 +270,7 @@ export function LocationAssessmentPanel({
                   onClick={() => void generate()}
                 >
                   {generating && <LoaderCircle className="h-4 w-4 animate-spin" />}
-                  Wylicz jednorazową hipotezę
+                  {replaceIncomplete ? "Wylicz nowy scenariusz" : "Wylicz jednorazową hipotezę"}
                 </Button>
               </>
             ) : (

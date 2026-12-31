@@ -41,13 +41,24 @@ export const locationAssessmentSchema = z
 
 export type LocationAssessment = z.infer<typeof locationAssessmentSchema>;
 
+export type LocationAssessmentSummary = Pick<
+  LocationAssessment,
+  "status" | "stale" | "daily_impressions_low" | "daily_impressions_high" | "location_score"
+>;
+
+export function impressionScenarioPoint(low: number | null, high: number | null): number | null {
+  if (low === null || high === null) return null;
+  return Math.round(low / 2 + high / 2);
+}
+
 export function formatRent(value: number, currency: string | undefined): string {
-  if (!currency || !/^[A-Z]{3}$/.test(currency)) {
+  const resolvedCurrency = currency?.trim() || "PLN";
+  if (!/^[A-Z]{3}$/.test(resolvedCurrency)) {
     return `${value.toLocaleString("pl-PL")} (waluta nieznana)`;
   }
   return new Intl.NumberFormat("pl-PL", {
     style: "currency",
-    currency,
+    currency: resolvedCurrency,
     maximumFractionDigits: 2,
   }).format(value);
 }
