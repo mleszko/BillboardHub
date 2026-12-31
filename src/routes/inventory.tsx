@@ -340,7 +340,21 @@ function InventoryPage() {
         )}
       </div>
 
-      <BillboardDetailPanel billboard={selected} open={open} onOpenChange={setOpen} />
+      <BillboardDetailPanel
+        billboard={selected}
+        open={open}
+        onOpenChange={setOpen}
+        onCoordinatesSaved={(id, coordinates) => {
+          setBackendRows((rows) =>
+            rows.map((row) =>
+              row.id === id ? { ...row, ...coordinates, coordinateSource: "stored" } : row,
+            ),
+          );
+          setSelected((row) =>
+            row?.id === id ? { ...row, ...coordinates, coordinateSource: "stored" } : row,
+          );
+        }}
+      />
     </AppShell>
   );
 }

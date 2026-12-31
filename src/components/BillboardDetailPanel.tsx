@@ -10,6 +10,7 @@ import { format } from "date-fns";
 import { useEffect, useState } from "react";
 import { streetViewUrl } from "@/lib/street-view";
 import { LocationAssessmentPanel } from "./LocationAssessmentPanel";
+import { AddressGeocodingPanel } from "./AddressGeocodingPanel";
 import { formatRent } from "@/lib/location-assessment";
 
 interface Props {
@@ -17,6 +18,7 @@ interface Props {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   variant?: "sheet" | "dialog";
+  onCoordinatesSaved?: (id: string, coordinates: { lat: number; lng: number }) => void;
 }
 
 function DetailImage({ billboard }: { billboard: Billboard }) {
@@ -44,7 +46,13 @@ function DetailImage({ billboard }: { billboard: Billboard }) {
   );
 }
 
-export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = "sheet" }: Props) {
+export function BillboardDetailPanel({
+  billboard,
+  open,
+  onOpenChange,
+  variant = "sheet",
+  onCoordinatesSaved,
+}: Props) {
   if (!billboard) return null;
   const expiryTime = billboard.contractEnd ? new Date(billboard.contractEnd).getTime() : NaN;
   const days =
@@ -118,6 +126,16 @@ export function BillboardDetailPanel({ billboard, open, onOpenChange, variant = 
             </div>
           </div>
         ) : null}
+
+        {open && !panoramaUrl && onCoordinatesSaved && (
+          <AddressGeocodingPanel
+            key={billboard.id}
+            contractId={billboard.id}
+            city={billboard.city}
+            address={billboard.address}
+            onSaved={(coordinates) => onCoordinatesSaved(billboard.id, coordinates)}
+          />
+        )}
 
         {open && (
           <LocationAssessmentPanel

@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     maps_link_resolve_timeout_seconds: float = Field(
         default=5.0, validation_alias="MAPS_LINK_RESOLVE_TIMEOUT_SECONDS"
     )
+    geocoding_endpoint: str = "https://nominatim.openstreetmap.org/search"
+    geocoding_user_agent: str = ""
     contract_photo_max_bytes: int = Field(default=700_000, validation_alias="CONTRACT_PHOTO_MAX_BYTES")
     contract_photo_bucket: str = Field(
         default="contract-photos",

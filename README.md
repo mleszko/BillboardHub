@@ -72,6 +72,10 @@ delete existing contracts.
 - Inventory and Map use real surface sizes and billboard types; authenticated map records no
   longer receive fixed, format-based impression counts. Approximate map positions remain
   explicitly approximate and cannot be used for Street View or an LLM assessment.
+- For a contract without GPS, a writer can explicitly search its non-confidential address using
+  Nominatim, review or correct the result, and confirm the billboard's position. No addresses are
+  geocoded automatically or in bulk. Geocoding requires configuration and migration `0006`; see
+  [manual geocoding setup and usage](backend/GEOCODING.md).
 - Street View opens a Google Maps panorama link for valid stored or parsed coordinates.
   No Maps API key or paid API is needed. Coordinates are sent to Google only when the link is
   opened; panorama availability, orientation and capture date are not verified by BillboardHub.

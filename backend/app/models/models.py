@@ -176,6 +176,11 @@ class Contract(Base):
     latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     gps_coordinates_raw: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    geocode_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    geocode_confirmed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    geocode_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    geocode_city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    geocode_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     expiry_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     monthly_rent_net: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
@@ -201,6 +206,21 @@ class Contract(Base):
     custom_values: Mapped[list["ContractCustomValue"]] = relationship(
         back_populates="contract", cascade="all, delete-orphan"
     )
+
+
+class GeocodeRate(Base):
+    __tablename__ = "geocode_rate"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    last_request: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class GeocodeCache(Base):
+    __tablename__ = "geocode_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False)
+    candidates: Mapped[list[dict[str, Any]]] = mapped_column(SQLiteJSON, nullable=False)
 
 
 class ContractLocationAssessment(Base):

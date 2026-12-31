@@ -29,6 +29,7 @@ backend/__pycache__
 backend/**/*.pyc
 backend/billboardhub.db
 backend/tests/_pytest_billboardhub.sqlite
+*.geocode.lock
 billboardhub.db
 
 # Wrangler / Cloudflare

@@ -292,6 +292,15 @@ function MapPage() {
           open={open}
           onOpenChange={setOpen}
           variant="dialog"
+          onCoordinatesSaved={(id, coordinates) => {
+            setBackendRows((rows) =>
+              rows.map((row) =>
+                row.id === id
+                  ? { ...row, latitude: coordinates.lat, longitude: coordinates.lng }
+                  : row,
+              ),
+            );
+          }}
         />
       </div>
     </AppShell>

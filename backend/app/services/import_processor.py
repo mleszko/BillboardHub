@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import PLACEHOLDER_CONTRACT_EXPIRY
@@ -21,6 +21,7 @@ from app.schemas.imports import ImportExecuteResponse, ImportMappingConfirmation
 from app.services.custom_columns import compute_active_columns_for_contracts
 from app.services.import_excel import is_noise_import_row, is_probable_summary_raw_row
 from app.services.import_guesser import parse_date, parse_decimal
+from app.services.geocoding import prepare_location_change
 from app.services.llm_gateway import chat_json_with_fallback
 from app.services.import_service_sheet import (
     apply_service_sheets, classify_service_origins, combine_service_summaries, is_service_row,
@@ -454,6 +455,11 @@ def _merge_into_existing_contract(
         values["expiry_date"] = expiry
     if not _is_empty_import_value(normalized_payload.get("billboard_type")):
         values["billboard_type"] = _coerce_billboard_type(normalized_payload.get("billboard_type"))
+    discard = prepare_location_change(contract, {
+        attr: value for attr, value in values.items() if not _is_empty_import_value(value)
+    })
+    for attr in discard:
+        values.pop(attr, None)
     for attr, value in values.items():
         if not _is_empty_import_value(value):
             setattr(contract, attr, value)
@@ -611,8 +617,13 @@ async def confirm_mapping_and_import(
     gps_values_total = 0
     gps_pair_resolved = 0
     gps_invalid_format = 0
+    if db.bind.dialect.name == "sqlite":
+        await db.execute(text("UPDATE contracts SET id = id WHERE 0"))
     existing_contracts = (
-        await db.execute(select(Contract).where(Contract.organization_id == organization_id))
+        await db.execute(
+            select(Contract).where(Contract.organization_id == organization_id)
+            .order_by(Contract.id).with_for_update()
+        )
     ).scalars().all()
     existing_by_key: dict[tuple[str, str], list[Contract]] = {}
     existing_by_id = {contract.id: contract for contract in existing_contracts}

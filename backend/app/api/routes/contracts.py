@@ -3,8 +3,12 @@ from decimal import Decimal
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
-from sqlalchemy import delete, select
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from supabase import create_client
 
 from app.constants import PLACEHOLDER_CONTRACT_EXPIRY
@@ -19,6 +23,7 @@ from app.models.models import (
     ContractStatus,
 )
 from app.schemas.contracts_write import ContractCreateBody, ContractUpdateBody
+from app.schemas.geocoding import GeocodeConfirmation, GeocodeConsent
 from app.schemas.imports import ContractCustomColumnItem, ContractCustomValueItem, ContractsListResponse
 from app.schemas.location_assessment import (
     LocationAssessmentConsent,
@@ -26,9 +31,47 @@ from app.schemas.location_assessment import (
     LocationAssessmentSummary,
 )
 from app.services.import_processor import _coerce_billboard_type
+from app.services.geocoding import has_coordinates, prepare_location_change, search
 from app.services.location_assessment import assessment_response, generate_assessment, get_assessment
 
 router = APIRouter(prefix="/contracts", tags=["contracts"])
+
+
+class _GeocodingRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def localized_handler(request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                detail = (
+                    "Aby wyszukać adres, wyraź zgodę na jego wysłanie."
+                    if self.name == "geocode_contract"
+                    else "Podaj miasto, adres i prawidłowe współrzędne."
+                )
+                return JSONResponse(status_code=422, content={"detail": detail})
+            except StarletteHTTPException as exc:
+                if exc.status_code == 401:
+                    detail = "Zaloguj się ponownie, aby kontynuować."
+                elif exc.status_code == 403:
+                    code = str(exc.detail).split(":", 1)[0]
+                    messages = {
+                        "read_only": "Masz dostęp tylko do odczytu.",
+                        "not_a_member": "Twoje konto nie należy do żadnej organizacji.",
+                        "insufficient_role": "Nie masz uprawnień do tej operacji.",
+                    }
+                    detail = f"{code}: {messages[code]}" if code in messages else "Nie masz uprawnień do tej operacji."
+                elif exc.status_code == 404:
+                    detail = "Nie znaleziono umowy."
+                else:
+                    raise
+                raise HTTPException(exc.status_code, detail=detail, headers=exc.headers) from None
+
+        return localized_handler
+
+
+geocoding_router = APIRouter(route_class=_GeocodingRoute)
 
 
 def _decimal_to_float(value: Decimal | None) -> float | None:
@@ -143,17 +186,69 @@ def _create_photo_url_for_contract(contract: Contract, *, signed_url_ttl_seconds
     return _extract_signed_url(signed) or contract.photo_url
 
 
-async def _get_org_contract(db: AsyncSession, membership: MembershipContext, contract_id: str) -> Contract:
-    result = await db.execute(
-        select(Contract).where(
-            Contract.id == contract_id,
-            Contract.organization_id == membership.organization_id,
-        )
+async def _get_org_contract(
+    db: AsyncSession, membership: MembershipContext, contract_id: str, *, lock: bool = False,
+) -> Contract:
+    if lock and db.bind.dialect.name == "sqlite":
+        # SQLite has no SELECT FOR UPDATE; take its writer lock before reading.
+        await db.execute(text("UPDATE contracts SET id = id WHERE 0"))
+    query = select(Contract).where(
+        Contract.id == contract_id,
+        Contract.organization_id == membership.organization_id,
     )
+    if lock:
+        query = query.with_for_update()
+    result = await db.execute(query)
     contract = result.scalar_one_or_none()
     if contract is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contract not found.")
     return contract
+
+
+@geocoding_router.post("/{contract_id}/geocode")
+async def geocode_contract(
+    contract_id: str,
+    body: GeocodeConsent,
+    membership: MembershipContext = Depends(require_writer),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    contract = await _get_org_contract(db, membership, contract_id)
+    if has_coordinates(contract):
+        raise HTTPException(409, "Umowa ma już współrzędne.")
+    city, address = contract.city, contract.location_address
+    if not city or not city.strip() or not address or not address.strip():
+        raise HTTPException(422, "Uzupełnij miasto i adres.")
+    candidates = await search(db, membership.organization_id, city, address)
+    return {"city": city, "address": address, "candidates": candidates}
+
+
+@geocoding_router.post("/{contract_id}/geocode/confirm")
+async def confirm_geocode(
+    contract_id: str,
+    body: GeocodeConfirmation,
+    membership: MembershipContext = Depends(require_writer),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object | None]:
+    contract = await _get_org_contract(db, membership, contract_id, lock=True)
+    if contract.city != body.city or contract.location_address != body.address:
+        raise HTTPException(409, "Miasto lub adres uległy zmianie. Wyszukaj adres ponownie.")
+    if not contract.city or not contract.city.strip() or not contract.location_address or not contract.location_address.strip():
+        raise HTTPException(409, "Uzupełnij miasto i adres.")
+    if has_coordinates(contract):
+        raise HTTPException(409, "Umowa ma już współrzędne.")
+    contract.latitude = Decimal(str(body.latitude))
+    contract.longitude = Decimal(str(body.longitude))
+    contract.geocode_provider = "nominatim"
+    contract.geocode_confirmed_by = membership.user_id
+    contract.geocode_confirmed_at = datetime.now(UTC)
+    contract.geocode_city = body.city
+    contract.geocode_address = body.address
+    await db.commit()
+    await db.refresh(contract)
+    return _contract_to_dict(contract)
+
+
+router.include_router(geocoding_router)
 
 
 @router.get("/{contract_id}/location-assessment", response_model=LocationAssessmentResponse)
@@ -303,9 +398,16 @@ async def update_contract(
     membership: MembershipContext = Depends(require_writer),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object | None]:
-    contract = await _get_org_contract(db, membership, contract_id)
+    contract = await _get_org_contract(db, membership, contract_id, lock=True)
 
     updates = body.model_dump(exclude_unset=True)
+    location_updates = dict(updates)
+    for key in ("city", "location_address", "gps_coordinates_raw"):
+        if key in location_updates:
+            value = location_updates[key]
+            location_updates[key] = value.strip() if value else None
+    for key in prepare_location_change(contract, location_updates):
+        updates.pop(key, None)
 
     if "advertiser_name" in updates:
         contract.advertiser_name = updates["advertiser_name"].strip()
